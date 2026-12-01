@@ -47,9 +47,9 @@ def extract_best_streak(user_data, fallback=0):
 class DatabaseManager:
     """
     Handles saving and retrieving user profiles and follow relationships.
-    Uses a persistent thread-safe SQLite connection with a hot RAM page cache,
-    an in-memory known-users index, and a functional index on LOWER(username)
-    for sub-millisecond batch writes even on profiles with 1,000+ connections.
+    Uses a persistent thread-safe SQLite connection with a 256MB RAM page cache,
+    512MB memory-mapped I/O, incremental O(1) row counters (avoiding full-table
+    COUNT(*) scans on multi-million-row graphs), and an in-memory known-users index.
     """
 
     def __init__(self, db_name="duolingo_network.db"):
@@ -62,6 +62,9 @@ class DatabaseManager:
         self._existing_users_set = set()
         # In-memory set of lowercase usernames that have already been fully crawled (for O(1) negative cache checks)
         self._crawled_users_set = set()
+        # Incremental O(1) counters so get_counts() never runs a full B-tree scan during crawling
+        self._total_users_count = 0
+        self._total_edges_count = 0
         self.init_db()
 
     def close(self):
@@ -78,7 +81,9 @@ class DatabaseManager:
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA temp_store=MEMORY")
-            cursor.execute("PRAGMA cache_size=-64000")
+            # 256MB RAM cache + 512MB mmap so multi-million-edge B-trees stay in RAM
+            cursor.execute("PRAGMA cache_size=-256000")
+            cursor.execute("PRAGMA mmap_size=536870912")
 
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS users (
@@ -106,7 +111,8 @@ class DatabaseManager:
                     PRIMARY KEY (follower, following)
                 )
             """)
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_follows_follower ON follows(follower)")
+            # Drop redundant idx_follows_follower (follower is already the leading column of PRIMARY KEY)
+            cursor.execute("DROP INDEX IF EXISTS idx_follows_follower")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(following)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_follows_lower_follower ON follows(LOWER(follower))")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_follows_lower_following ON follows(LOWER(following))")
@@ -128,7 +134,9 @@ class DatabaseManager:
             self._known_summary_users.clear()
             self._existing_users_set.clear()
             self._crawled_users_set.clear()
+            row_count = 0
             for low_u, uid, r_json, is_cr in cursor.fetchall():
+                row_count += 1
                 if not low_u:
                     continue
                 self._existing_users_set.add(low_u)
@@ -139,19 +147,26 @@ class DatabaseManager:
                 elif r_json and ('"courses"' in r_json or '"creationDate"' in r_json):
                     self._crawled_users_set.add(low_u)
 
-    def save_crawl_checkpoint(self, start_username, queue, visited, queued_set):
-        """Saves the current BFS queue and visited set to SQLite so the crawl can be resumed."""
+            self._total_users_count = row_count
+            cursor.execute("SELECT COUNT(*) FROM follows")
+            self._total_edges_count = cursor.fetchone()[0]
+
+    def save_crawl_checkpoint(self, start_username, queue, visited, queued_set=None):
+        """
+        Saves the current crawl queue and visited set to SQLite so the crawl can be resumed.
+        Omits duplicating queued_set_json (which is derived from queue_json on load) to cut
+        checkpoint serialization size and disk I/O in half on 500,000+ node frontier queues.
+        """
         with self._lock:
             cursor = self._conn.cursor()
             cursor.execute("""
                 INSERT OR REPLACE INTO crawl_checkpoint
                 (id, start_username, queue_json, visited_json, queued_set_json, updated_at)
-                VALUES (1, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, '[]', ?)
             """, (
                 start_username,
                 json.dumps(queue),
                 json.dumps(list(visited)),
-                json.dumps(list(queued_set)),
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ))
             self._conn.commit()
@@ -162,18 +177,18 @@ class DatabaseManager:
             try:
                 cursor = self._conn.cursor()
                 cursor.execute("""
-                    SELECT start_username, queue_json, visited_json, queued_set_json, updated_at
+                    SELECT start_username, queue_json, visited_json, updated_at
                     FROM crawl_checkpoint WHERE id = 1
                 """)
                 row = cursor.fetchone()
                 if not row:
                     return None
-                start_user, q_json, v_json, qs_json, updated_at = row
+                start_user, q_json, v_json, updated_at = row
                 queue = [tuple(item) for item in json.loads(q_json)]
                 visited = set(json.loads(v_json))
-                queued_set = set(json.loads(qs_json))
                 if not queue:
                     return None
+                queued_set = {u.lower() for u, _ in queue}
                 return {
                     "start_username": start_user,
                     "queue": queue,
@@ -190,6 +205,22 @@ class DatabaseManager:
             cursor = self._conn.cursor()
             cursor.execute("DELETE FROM crawl_checkpoint")
             self._conn.commit()
+
+    @staticmethod
+    def _compact_summary_raw(raw_data):
+        """
+        Trims uninspected friend-card payloads down to essential fields so storing
+        500,000+ peripheral neighbor cards does not bloat SQLite pages.
+        """
+        if not isinstance(raw_data, dict):
+            return None
+        if "courses" in raw_data or "creationDate" in raw_data:
+            return raw_data
+        compact = {}
+        for k in ("id", "userId", "username", "name", "displayName", "totalXp", "streak", "learningLanguage"):
+            if k in raw_data and raw_data[k] is not None:
+                compact[k] = raw_data[k]
+        return compact or raw_data
 
     def _upsert_user_cursor(self, cursor, username, user_id="", streak=0, raw_data=None):
         """
@@ -228,12 +259,13 @@ class DatabaseManager:
                     old_dict = {}
 
             if raw_data and isinstance(raw_data, dict):
+                payload_to_merge = raw_data if is_incoming_full else (self._compact_summary_raw(raw_data) or raw_data)
                 if ("courses" in old_dict or "creationDate" in old_dict) and not is_incoming_full:
-                    merged = dict(raw_data)
+                    merged = dict(payload_to_merge)
                     merged.update(old_dict)
                 else:
                     merged = dict(old_dict)
-                    merged.update(raw_data)
+                    merged.update(payload_to_merge)
                 final_json = json.dumps(merged)
             else:
                 final_json = old_json
@@ -258,12 +290,15 @@ class DatabaseManager:
             if is_incoming_full:
                 self._crawled_users_set.add(low)
         else:
-            raw_json_str = json.dumps(raw_data) if raw_data else None
+            stored_raw = raw_data if is_incoming_full else self._compact_summary_raw(raw_data)
+            raw_json_str = json.dumps(stored_raw) if stored_raw else None
             final_id = str(user_id or "")
+            c0 = self._conn.total_changes
             cursor.execute("""
-                INSERT INTO users (username, user_id, streak, raw_json)
+                INSERT OR IGNORE INTO users (username, user_id, streak, raw_json)
                 VALUES (?, ?, ?, ?)
             """, (username, final_id, int(incoming_streak), raw_json_str))
+            self._total_users_count += (self._conn.total_changes - c0)
             self._existing_users_set.add(low)
             if final_id and raw_json_str:
                 self._known_summary_users.add(low)
@@ -281,7 +316,8 @@ class DatabaseManager:
                               followers_list, following_list):
         """
         Commits a crawled profile and all of its followers/following in ONE transaction.
-        Uses bulk executemany() for newly discovered neighbors to avoid per-follower SELECT queries.
+        Uses bulk executemany() and tracks incremental row counts via total_changes
+        so we never need to run full-table COUNT(*) queries.
         """
         with self._lock:
             cursor = self._conn.cursor()
@@ -301,7 +337,7 @@ class DatabaseManager:
                 f_low = f_name.lower()
                 if f_low in self._known_summary_users or f_low in seen_new_in_batch:
                     return
-                f_raw = f_item.get("raw_data") or {}
+                f_raw = self._compact_summary_raw(f_item.get("raw_data")) or {}
                 f_uid = str(f_item.get("user_id", "") or "")
                 f_streak = int(extract_best_streak(f_raw, 0))
                 if f_low not in self._existing_users_set:
@@ -327,16 +363,21 @@ class DatabaseManager:
                     follow_edges.append((center_user, f_name))
 
             if new_user_rows:
+                c0 = self._conn.total_changes
                 cursor.executemany(
                     "INSERT OR IGNORE INTO users (username, user_id, streak, raw_json) VALUES (?, ?, ?, ?)",
                     new_user_rows
                 )
+                self._total_users_count += (self._conn.total_changes - c0)
 
             if follow_edges:
+                c0 = self._conn.total_changes
                 cursor.executemany(
                     "INSERT OR IGNORE INTO follows (follower, following) VALUES (?, ?)",
                     follow_edges
                 )
+                self._total_edges_count += (self._conn.total_changes - c0)
+
             self._conn.commit()
 
     def get_cached_scanned_user(self, username):
@@ -413,14 +454,8 @@ class DatabaseManager:
         return uninspected
 
     def get_counts(self):
-        """Fast SQL count of users and follow connections."""
-        with self._lock:
-            cursor = self._conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM users")
-            u_count = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM follows")
-            f_count = cursor.fetchone()[0]
-            return u_count, f_count
+        """Instant O(1) return of total users and follow connections from RAM counters."""
+        return self._total_users_count, self._total_edges_count
 
     def get_user_details(self, username):
         """Retrieves all stored info and social counts for a given username."""
@@ -477,10 +512,12 @@ class DatabaseManager:
             return
         with self._lock:
             cursor = self._conn.cursor()
+            c0 = self._conn.total_changes
             cursor.execute("""
                 INSERT OR IGNORE INTO follows (follower, following)
                 VALUES (?, ?)
             """, (follower, following))
+            self._total_edges_count += (self._conn.total_changes - c0)
             self._conn.commit()
 
     def get_all_relationships(self):
@@ -516,10 +553,7 @@ class DatabaseManager:
 
     def get_user_count(self):
         """Returns the total number of unique users in the database."""
-        with self._lock:
-            cursor = self._conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM users")
-            return cursor.fetchone()[0]
+        return self._total_users_count
 
     def clear_database(self):
         """Wipes all saved data from the database so you can start fresh."""
@@ -532,3 +566,5 @@ class DatabaseManager:
             self._known_summary_users.clear()
             self._existing_users_set.clear()
             self._crawled_users_set.clear()
+            self._total_users_count = 0
+            self._total_edges_count = 0

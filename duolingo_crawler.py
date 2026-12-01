@@ -17,7 +17,7 @@ import os
 import random
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -157,10 +157,6 @@ class CrawlQueue:
                 out.append((uname, d))
         return out
 
-    def queued_keys_set(self):
-        """Returns the set of lowercase queued usernames."""
-        return set(self.user_depth.keys())
-
 
 class CrawlerWebBackend:
     """
@@ -259,7 +255,6 @@ class CrawlerWebBackend:
             self.current_depth = active_depth
             self.queue_current_depth = crawl_q.count_at_depth(active_depth)
         else:
-            # Fallback if a flat list is passed
             self.queue_size = len(crawl_q)
             if not crawl_q:
                 self.queue_current_depth = 0
@@ -486,11 +481,13 @@ class CrawlerWebBackend:
     def _save_checkpoint_to_db(self, start_username, crawl_q, visited):
         """Persists the O(1) CrawlQueue and visited set to SQLite."""
         q_list = crawl_q.to_list()
-        q_set = crawl_q.queued_keys_set()
-        self.db.save_crawl_checkpoint(start_username, q_list, visited, q_set)
+        self.db.save_crawl_checkpoint(start_username, q_list, visited)
 
     def _crawl_worker(self, resume_checkpoint=None):
-        """Background crawler thread using O(1) CrawlQueue for BFS, DFS, FIFO, and Random Walk."""
+        """
+        High-throughput background crawler using an O(1) CrawlQueue and a persistent
+        sliding-window ThreadPoolExecutor (no head-of-line batch stalls).
+        """
         try:
             cfg = self.settings_mgr.settings
             start_username = (
@@ -512,7 +509,7 @@ class CrawlerWebBackend:
             client = DuolingoClient(
                 jwt_token=jwt_token,
                 use_simulation=use_sim,
-                pool_maxsize=max(32, crawl_workers * 6)
+                pool_maxsize=64
             )
             depth_limit_active = (not infinite_crawl) and use_depth
             profiles_limit_active = (not infinite_crawl) and use_profiles
@@ -580,154 +577,153 @@ class CrawlerWebBackend:
                     ]
                 )
 
+            def _fetch_one(item):
+                u_name, u_depth, u_key = item
+                info_res, fwers_res, fwing_res = client.fetch_profile_and_connections(
+                    u_name, mode=mode, log_fn=self.log
+                )
+                return u_name, u_depth, u_key, info_res, fwers_res, fwing_res
+
             last_inspected_depth = None
             last_disk_ckpt_ts = time.time()
+            in_flight = {}  # future -> (current_user, depth, user_key)
+            active_in_flight_depth = None
+            reached_depth_limit = False
 
-            while crawl_q and self.is_crawling:
-                if profiles_limit_active and crawled_count >= max_users:
-                    self.log(f"[i] Reached Max Profiles limit ({max_users}). Saving remaining queue for resume.")
-                    break
+            # Persistent 16-worker pool so threads are reused across the entire crawl
+            with ThreadPoolExecutor(max_workers=16) as pool:
+                while (crawl_q or in_flight) and self.is_crawling:
+                    live_cfg = self.settings_mgr.settings
+                    current_order_mode = live_cfg.get("crawl_order_mode", "lowest_depth_first")
+                    skip_scanned = bool(live_cfg.get("skip_scanned_profiles", True))
+                    crawl_workers = max(1, min(16, int(live_cfg.get("crawl_workers", 4) or 4)))
+                    effective_max_depth = max_depth if depth_limit_active else None
 
-                live_cfg = self.settings_mgr.settings
-                current_order_mode = live_cfg.get("crawl_order_mode", "lowest_depth_first")
-                skip_scanned = bool(live_cfg.get("skip_scanned_profiles", True))
-                crawl_workers = max(1, min(16, int(live_cfg.get("crawl_workers", 4) or 4)))
-                effective_max_depth = max_depth if depth_limit_active else None
-
-                # Collect up to `crawl_workers` unvisited, non-cached profiles to fetch in parallel.
-                # Fast-path cached profiles are processed immediately in O(1) without consuming worker slots.
-                batch_to_fetch = []
-                batch_target_depth = None
-                reached_depth_limit = False
-
-                while len(batch_to_fetch) < crawl_workers and crawl_q and self.is_crawling:
-                    if profiles_limit_active and (crawled_count + len(batch_to_fetch)) >= max_users:
-                        break
-
-                    # In BFS (lowest_depth_first), keep each parallel batch within the same depth layer
-                    if (
-                        current_order_mode == "lowest_depth_first"
-                        and batch_target_depth is not None
-                        and crawl_q.count_at_depth(batch_target_depth) == 0
-                    ):
-                        break
-
-                    popped = crawl_q.pop_next(order_mode=current_order_mode, max_depth=effective_max_depth)
-                    if popped is None:
-                        if not batch_to_fetch:
-                            reached_depth_limit = True
-                        break
-
-                    current_user, depth = popped
-                    user_key = current_user.lower()
-                    if user_key in visited:
-                        self._recalc_queue_stats(crawl_q, active_depth=depth)
-                        continue
-
-                    if (
-                        current_order_mode == "lowest_depth_first"
-                        and last_inspected_depth is not None
-                        and depth > last_inspected_depth
-                    ):
-                        if batch_to_fetch:
-                            # Finish the in-flight batch from the previous depth before announcing depth completion
-                            crawl_q.push_front(current_user, depth)
+                    # Fill available worker slots in our sliding window
+                    while len(in_flight) < crawl_workers and crawl_q and self.is_crawling:
+                        if profiles_limit_active and (crawled_count + len(in_flight)) >= max_users:
                             break
 
-                        new_depth_q_count = crawl_q.count_at_depth(depth) + 1
-                        self._save_checkpoint_to_db(start_username, crawl_q, visited)
-                        last_disk_ckpt_ts = time.time()
-                        self.log(
-                            f"[✔] Completed all queued profiles at Depth {last_inspected_depth}! "
-                            f"Advancing to Depth {depth} ({new_depth_q_count} profiles queued at Depth {depth})..."
-                        )
-                        if self.discord.webhook_enabled and self.discord.log_level not in ("off", "errors"):
-                            elapsed_str, rate_str = self._get_elapsed_and_rate_str()
-                            self.discord.enqueue_embed(
-                                title=f"🎯 Depth {last_inspected_depth} Completed! → Advancing to Depth {depth}",
-                                description=(
-                                    f"Finished inspecting all queued profiles at **Depth {last_inspected_depth}**.\n"
-                                    f"Now expanding outward to **Depth {depth}** (**{new_depth_q_count:,}** profiles in Depth {depth} queue)."
-                                ),
-                                color=0x58CC02,
-                                fields=[
-                                    {"name": "🔍 Crawled This Run", "value": f"**{self.crawled_this_run:,}**", "inline": True},
-                                    {"name": f"🎯 Depth {depth} Queue", "value": f"**{new_depth_q_count:,}**", "inline": True},
-                                    {"name": "📋 Total Queue", "value": f"**{len(crawl_q) + 1:,}**", "inline": True},
-                                    {"name": "⚡ Crawl Speed", "value": f"`{rate_str}` (`{elapsed_str}`)", "inline": True},
-                                    {
-                                        "name": "🗄️ Total Database Network",
-                                        "value": f"**{self.cached_db_users:,}** Users • **{self.cached_db_edges:,}** Follow Arrows",
-                                        "inline": False
-                                    }
-                                ]
-                            )
-                    last_inspected_depth = depth
-                    if batch_target_depth is None:
-                        batch_target_depth = depth
+                        # In BFS mode, if workers are currently finishing the last few profiles of a depth layer,
+                        # let those in-flight futures finish before popping from the next depth layer.
+                        if (
+                            current_order_mode == "lowest_depth_first"
+                            and in_flight
+                            and active_in_flight_depth is not None
+                            and crawl_q.count_at_depth(active_in_flight_depth) == 0
+                        ):
+                            break
 
-                    visited.add(user_key)
-                    self._recalc_queue_stats(crawl_q, active_depth=depth)
+                        popped = crawl_q.pop_next(order_mode=current_order_mode, max_depth=effective_max_depth)
+                        if popped is None:
+                            if not in_flight:
+                                reached_depth_limit = True
+                            break
 
-                    # Fast Path: Pass over already-scanned accounts using cached SQLite edges
-                    if skip_scanned:
-                        cached = self.db.get_cached_scanned_user(current_user)
-                        if cached:
-                            c_followers = cached["followers"] if mode in ("followers", "both") else []
-                            c_following = cached["following"] if mode in ("following", "both") else []
-                            for f_name in c_followers:
-                                crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
-                            for f_name in c_following:
-                                crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
-
-                            self.cached_skipped_this_run += 1
-                            self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
-                            self.log(
-                                f"[⏭️ Cached] Passed over '{cached['username']}' (Depth {depth}) — "
-                                f"loaded {len(c_followers)} followers & {len(c_following)} following from DB."
-                            )
+                        current_user, depth = popped
+                        user_key = current_user.lower()
+                        if user_key in visited:
+                            self._recalc_queue_stats(crawl_q, active_depth=depth)
                             continue
 
-                    slot_num = crawled_count + len(batch_to_fetch) + 1
-                    count_progress = f"{slot_num}/{max_users}" if profiles_limit_active else f"{slot_num}/∞"
-                    self.log(
-                        f"[{count_progress}] Inspecting '{current_user}' "
-                        f"(Depth {depth} | {self.queue_current_depth} left in Depth {depth})..."
-                    )
-                    batch_to_fetch.append((current_user, depth, user_key))
+                        if (
+                            current_order_mode == "lowest_depth_first"
+                            and last_inspected_depth is not None
+                            and depth > last_inspected_depth
+                        ):
+                            if in_flight:
+                                crawl_q.push_front(current_user, depth)
+                                break
 
-                if reached_depth_limit and not batch_to_fetch:
-                    min_remaining_depth = crawl_q.min_depth()
-                    self.log(
-                        f"[i] Reached Max Depth limit ({max_depth}). "
-                        f"{len(crawl_q)} frontier profiles at Depth {min_remaining_depth}+ are saved in queue — "
-                        f"increase Max Depth and click 'Resume Crawl' anytime to expand!"
-                    )
-                    break
+                            new_depth_q_count = crawl_q.count_at_depth(depth) + 1
+                            self._save_checkpoint_to_db(start_username, crawl_q, visited)
+                            last_disk_ckpt_ts = time.time()
+                            self.log(
+                                f"[✔] Completed all queued profiles at Depth {last_inspected_depth}! "
+                                f"Advancing to Depth {depth} ({new_depth_q_count} profiles queued at Depth {depth})..."
+                            )
+                            if self.discord.webhook_enabled and self.discord.log_level not in ("off", "errors"):
+                                elapsed_str, rate_str = self._get_elapsed_and_rate_str()
+                                self.discord.enqueue_embed(
+                                    title=f"🎯 Depth {last_inspected_depth} Completed! → Advancing to Depth {depth}",
+                                    description=(
+                                        f"Finished inspecting all queued profiles at **Depth {last_inspected_depth}**.\n"
+                                        f"Now expanding outward to **Depth {depth}** (**{new_depth_q_count:,}** profiles in Depth {depth} queue)."
+                                    ),
+                                    color=0x58CC02,
+                                    fields=[
+                                        {"name": "🔍 Crawled This Run", "value": f"**{self.crawled_this_run:,}**", "inline": True},
+                                        {"name": f"🎯 Depth {depth} Queue", "value": f"**{new_depth_q_count:,}**", "inline": True},
+                                        {"name": "📋 Total Queue", "value": f"**{len(crawl_q) + 1:,}**", "inline": True},
+                                        {"name": "⚡ Crawl Speed", "value": f"`{rate_str}` (`{elapsed_str}`)", "inline": True},
+                                        {
+                                            "name": "🗄️ Total Database Network",
+                                            "value": f"**{self.cached_db_users:,}** Users • **{self.cached_db_edges:,}** Follow Arrows",
+                                            "inline": False
+                                        }
+                                    ]
+                                )
 
-                if not batch_to_fetch:
-                    continue
+                        last_inspected_depth = depth
+                        active_in_flight_depth = depth
+                        visited.add(user_key)
+                        self._recalc_queue_stats(crawl_q, active_depth=depth)
 
-                # Fetch the batch of profiles concurrently across `len(batch_to_fetch)` threads
-                def _fetch_one(item):
-                    u_name, u_depth, u_key = item
-                    info_res, fwers_res, fwing_res = client.fetch_profile_and_connections(
-                        u_name, mode=mode, log_fn=self.log
-                    )
-                    return u_name, u_depth, u_key, info_res, fwers_res, fwing_res
+                        # Fast Path: Pass over already-scanned accounts using cached SQLite edges
+                        if skip_scanned:
+                            cached = self.db.get_cached_scanned_user(current_user)
+                            if cached:
+                                c_followers = cached["followers"] if mode in ("followers", "both") else []
+                                c_following = cached["following"] if mode in ("following", "both") else []
+                                for f_name in c_followers:
+                                    crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
+                                for f_name in c_following:
+                                    crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
 
-                with ThreadPoolExecutor(max_workers=len(batch_to_fetch)) as pool:
-                    future_map = {pool.submit(_fetch_one, item): item for item in batch_to_fetch}
-                    for fut in as_completed(future_map):
-                        orig_user, orig_depth, orig_key = future_map[fut]
+                                self.cached_skipped_this_run += 1
+                                self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
+                                self.log(
+                                    f"[⏭️ Cached] Passed over '{cached['username']}' (Depth {depth}) — "
+                                    f"loaded {len(c_followers)} followers & {len(c_following)} following from DB."
+                                )
+                                continue
+
+                        slot_num = crawled_count + len(in_flight) + 1
+                        count_progress = f"{slot_num}/{max_users}" if profiles_limit_active else f"{slot_num}/∞"
+                        self.log(
+                            f"[{count_progress}] Inspecting '{current_user}' "
+                            f"(Depth {depth} | {self.queue_current_depth} left in Depth {depth})..."
+                        )
+                        item = (current_user, depth, user_key)
+                        fut = pool.submit(_fetch_one, item)
+                        in_flight[fut] = item
+
+                    if reached_depth_limit and not in_flight:
+                        min_remaining_depth = crawl_q.min_depth()
+                        self.log(
+                            f"[i] Reached Max Depth limit ({max_depth}). "
+                            f"{len(crawl_q)} frontier profiles at Depth {min_remaining_depth}+ are saved in queue — "
+                            f"increase Max Depth and click 'Resume Crawl' anytime to expand!"
+                        )
+                        break
+
+                    if profiles_limit_active and crawled_count >= max_users and not in_flight:
+                        self.log(f"[i] Reached Max Profiles limit ({max_users}). Saving remaining queue for resume.")
+                        break
+
+                    if not in_flight:
+                        continue
+
+                    # Wait for the FIRST completed worker (sliding window — zero straggler idle time!)
+                    done, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        orig_user, orig_depth, orig_key = in_flight.pop(fut)
                         try:
                             _, depth, user_key, info, followers, following = fut.result()
                         except Exception as e:
                             self.log(f"  -> Error looking up '{orig_user}': {e}")
                             visited.discard(orig_key)
                             crawl_q.push_front(orig_user, orig_depth)
-                            self._save_checkpoint_to_db(start_username, crawl_q, visited)
-                            last_disk_ckpt_ts = time.time()
                             self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=orig_depth)
                             continue
 
@@ -773,6 +769,7 @@ class CrawlerWebBackend:
                             following_list=active_following
                         )
 
+                        # Instant O(1) RAM counter read (zero SQLite COUNT(*) scan!)
                         self.cached_db_users, self.cached_db_edges = self.db.get_counts()
                         self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
 
@@ -837,14 +834,22 @@ class CrawlerWebBackend:
 
                             self.gephi.stream_events_if_enabled(gephi_events, log_fn=self.log)
 
-                # Throttle large disk checkpoint JSON writes to at most once every 4 seconds
-                now_ts = time.time()
-                if (now_ts - last_disk_ckpt_ts) >= 4.0 or len(crawl_q) < 2500:
-                    self._save_checkpoint_to_db(start_username, crawl_q, visited)
-                    last_disk_ckpt_ts = now_ts
+                    # Save disk checkpoint every 30s during active crawling (always saved immediately on stop/pause)
+                    now_ts = time.time()
+                    if (now_ts - last_disk_ckpt_ts) >= 30.0:
+                        self._save_checkpoint_to_db(start_username, crawl_q, visited)
+                        last_disk_ckpt_ts = time.time()
 
-                delay_sec = max(0.05, float(self.settings_mgr.settings.get("request_delay_sec", 0.2)))
-                time.sleep(delay_sec)
+                    delay_sec = max(0.0, float(self.settings_mgr.settings.get("request_delay_sec", 0.2)))
+                    if delay_sec > 0:
+                        time.sleep(delay_sec / max(1, crawl_workers))
+
+                # If user clicked Stop while futures were still in flight, push any uncompleted ones back to queue
+                for fut, (u_name, u_depth, u_key) in list(in_flight.items()):
+                    if not fut.done():
+                        fut.cancel()
+                        visited.discard(u_key)
+                        crawl_q.push_front(u_name, u_depth)
 
             elapsed_str, rate_str = self._get_elapsed_and_rate_str()
             if crawl_q:
