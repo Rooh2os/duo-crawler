@@ -192,7 +192,8 @@ class CrawlerWebBackend:
         self.crawl_start_ts = None
         self.last_inspected_user = ""
 
-        self.cached_db_users, self.cached_db_edges = self.db.get_counts()
+        self.cached_db_users = 0
+        self.cached_db_edges = 0
         self.cached_ckpt_summary = {
             "exists": False,
             "start_username": "",
@@ -227,13 +228,25 @@ class CrawlerWebBackend:
         if self.settings_mgr.last_migration_note:
             self.log(f"[⚙️] {self.settings_mgr.last_migration_note}")
 
-        self._refresh_cached_checkpoint_from_db()
-        if self.cached_ckpt_summary["exists"]:
-            self.log(
-                f"[⏯] Resumable crawl checkpoint found for '{self.cached_ckpt_summary['start_username']}' "
-                f"({self.cached_ckpt_summary['visited_count']} visited, {self.cached_ckpt_summary['queue_count']} waiting in queue, "
-                f"{self.queue_current_depth} at Depth {self.current_depth})."
-            )
+        # Warm up large SQLite caches & saved checkpoints in a background thread so
+        # the HTTP server binds port 8000 immediately (< 0.1s) on container startup.
+        threading.Thread(target=self._startup_db_warmup, daemon=True).start()
+
+    def _startup_db_warmup(self):
+        """Runs initial SQLite cache warmup and checkpoint loading without blocking the Web UI."""
+        try:
+            self.db.warmup_caches(log_fn=self.log)
+            self.cached_db_users, self.cached_db_edges = self.db.get_counts()
+            self._refresh_cached_checkpoint_from_db()
+            if self.cached_ckpt_summary["exists"]:
+                self.log(
+                    f"[⏯] Resumable crawl checkpoint ready for '{self.cached_ckpt_summary['start_username']}' "
+                    f"({self.cached_ckpt_summary['visited_count']:,} visited, "
+                    f"{self.cached_ckpt_summary['queue_count']:,} waiting in queue, "
+                    f"{self.queue_current_depth:,} at Depth {self.current_depth})."
+                )
+        except Exception as e:
+            self.log(f"[!] Database warmup warning: {e}")
 
     def _recalc_queue_stats(self, crawl_q, active_depth=None):
         """O(1) update of total queue_size and the number of queued profiles at the current depth."""
@@ -363,6 +376,7 @@ class CrawlerWebBackend:
         if new_db_file != old_db_file and not self.is_crawling:
             self.db.close()
             self.db = DatabaseManager(db_name=self._resolve_db_path(new_db_file))
+            self.db.warmup_caches(log_fn=self.log)
             self.cached_db_users, self.cached_db_edges = self.db.get_counts()
             self._refresh_cached_checkpoint_from_db()
             self.log(f"[🗄️] Switched active SQLite database to '{new_db_file}'.")
@@ -372,6 +386,8 @@ class CrawlerWebBackend:
     def start_crawl(self):
         if self.is_crawling:
             return False, "A crawl is already running."
+        if not self.db.cache_ready:
+            return False, "Database cache is still warming up — please wait a few seconds."
         cfg = self.settings_mgr.settings
         start_user = (cfg.get("start_username") or "").strip()
         if not start_user:
@@ -385,6 +401,8 @@ class CrawlerWebBackend:
     def resume_crawl(self):
         if self.is_crawling:
             return False, "A crawl is already running."
+        if not self.db.cache_ready:
+            return False, "Database cache is still warming up — please wait a few seconds."
         ckpt = self.db.load_crawl_checkpoint()
         if not ckpt or not ckpt.get("queue"):
             return False, "No saved crawl queue found to resume."
