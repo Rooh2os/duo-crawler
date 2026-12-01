@@ -1,3 +1,4 @@
+<!-- File: index.html -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -29,7 +30,7 @@
       <div>
         <h1 class="text-lg font-extrabold tracking-tight text-white flex items-center gap-2">
           Duolingo Network Crawler
-          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Home Server Edition</span>
+          <span id="role-badge" class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Primary Coordinator</span>
         </h1>
       </div>
     </div>
@@ -84,7 +85,29 @@
 
         <!-- Card 1: Starting Target & Traversal -->
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
-          <h2 class="text-sm font-extrabold text-emerald-400 uppercase tracking-wider">1. Target & Crawl Traversal</h2>
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-extrabold text-emerald-400 uppercase tracking-wider">1. Target & Crawl Traversal</h2>
+            <select id="scraper_cluster_mode" onchange="syncClusterMode(this.value)"
+              class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-cyan-300">
+              <option value="primary">👑 Role: Primary Server (Master DB)</option>
+              <option value="worker">🔗 Role: Tailscale Worker Node</option>
+            </select>
+          </div>
+
+          <!-- Worker Mode Quick Banner (shown only when cluster plugin is ON and role == worker) -->
+          <div id="worker-mode-banner" class="hidden bg-cyan-950/50 border border-cyan-500/40 rounded-xl p-3 text-xs space-y-2">
+            <div class="font-bold text-cyan-300">🔗 Tailscale Worker Node Mode Active</div>
+            <p class="text-slate-300">
+              This computer will lease batches of profiles over Tailscale from your Primary Server, crawl them in parallel, and save everything back to the Primary Server's SQLite database.
+            </p>
+            <div class="flex items-center gap-2">
+              <input id="scraper_primary_url" type="text" placeholder="http://100.x.y.z:8000" onchange="syncPrimaryUrl(this.value)"
+                class="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-cyan-200 font-mono text-xs" />
+              <button onclick="testClusterConnection()" class="px-3 py-1.5 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/40 text-cyan-200 font-bold border border-cyan-500/40">
+                🔌 Test
+              </button>
+            </div>
+          </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
             <div class="sm:col-span-8">
@@ -178,7 +201,7 @@
 
         <!-- Card 3: Action Controls & Quick Sync Toggles -->
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
-          <h2 class="text-sm font-extrabold text-purple-400 uppercase tracking-wider">3. Crawl Controls & Exports</h2>
+          <h2 class="text-sm font-extrabold text-purple-400 uppercase tracking-wider">3. Crawl Controls & Actions</h2>
 
           <div class="grid grid-cols-2 gap-2.5">
             <button id="btn-start-crawl" onclick="startCrawl()" class="px-4 py-2.5 rounded-xl text-xs font-extrabold duo-green text-white shadow disabled:opacity-40">
@@ -192,13 +215,22 @@
             </button>
           </div>
 
-          <!-- Quick Live Stream & Discord Toggles -->
-          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
-            <label class="flex items-center gap-2 cursor-pointer text-slate-300">
+          <!-- Connected Tailscale Worker Nodes Live Box -->
+          <div id="cluster-workers-card" class="hidden bg-slate-950/70 border border-cyan-500/30 rounded-xl p-3 space-y-1.5 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-cyan-300">🌐 Connected Tailscale Worker Nodes</span>
+              <span id="cluster-in-flight-badge" class="text-[11px] font-mono text-slate-400">0 leased</span>
+            </div>
+            <div id="cluster-workers-list" class="space-y-1 text-[11px] font-mono text-slate-300"></div>
+          </div>
+
+          <!-- Quick Live Stream & Discord Toggles (hidden when both plugins are OFF) -->
+          <div id="quick-integrations-box" class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+            <label id="gephi-live-toggle-row" class="flex items-center gap-2 cursor-pointer text-slate-300">
               <input id="gephi_streaming_enabled" type="checkbox" onchange="syncGephiToggle(this.checked)" class="accent-emerald-500 w-3.5 h-3.5" />
               <span>🔴 Live Push to PC's Gephi While Crawling</span>
             </label>
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+            <div id="discord-quick-row" class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
               <label class="flex items-center gap-2 cursor-pointer text-indigo-300 font-semibold">
                 <input id="scraper_discord_enabled" type="checkbox" onchange="syncDiscordToggle(this.checked)" class="accent-indigo-500 w-3.5 h-3.5" />
                 <span>💬 Discord Webhook</span>
@@ -218,16 +250,20 @@
             </div>
           </div>
 
-          <!-- 1-Click Exports & Gephi Sync -->
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
-            <button onclick="pushDbToGephi()" class="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
+          <!-- Utility Buttons (Gephi Push & Backfill Streaks) -->
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button id="btn-push-gephi" onclick="pushDbToGephi()" class="flex-1 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
               📤 Push DB to Gephi
             </button>
-            <button onclick="backfillStreaks()" class="px-3 py-2 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40">
+            <button onclick="backfillStreaks()" class="flex-1 px-3 py-2 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40">
               ⚡ Backfill Streaks
             </button>
+          </div>
+
+          <!-- 1-Click Exports Grid (Controlled by plugin_exports_enabled) -->
+          <div id="export-buttons-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
             <a href="/api/export/gexf" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-center">
-              🌐 Download .GEXF
+              🌐 .GEXF
             </a>
             <a href="/api/export/graphml" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-center">
               📊 .GraphML
@@ -236,7 +272,7 @@
               📄 Edge .CSV
             </a>
             <a href="/api/export/html" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-center">
-              🗺️ Interactive Map
+              🗺️ HTML Map
             </a>
           </div>
 
@@ -310,7 +346,7 @@
     </section>
 
     <!-- =============================================================== -->
-    <!-- TAB 2: USER PROFILE VIEWER PAGE                                 -->
+    <!-- TAB 2: USER PROFILE VIEWER PAGE (Plugin: profile_viewer.py)     -->
     <!-- =============================================================== -->
     <section id="page-viewer" class="hidden space-y-5">
 
@@ -460,6 +496,69 @@
     <!-- TAB 3: SETTINGS PAGE                                            -->
     <!-- =============================================================== -->
     <section id="page-settings" class="hidden max-w-4xl mx-auto space-y-6">
+
+      <!-- 0. MODULAR PLUGINS MANAGER (Turn Features On / Off) -->
+      <div class="bg-slate-900 border border-amber-500/30 rounded-2xl p-6 shadow-lg space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-extrabold text-amber-400 uppercase tracking-wider flex items-center gap-2">
+              🧩 Modular Plugins Manager
+            </h2>
+            <p class="text-xs text-slate-400 mt-0.5">
+              Turn off any modules or integrations you don't use. Disabled plugins shut down their background tasks, API endpoints, and UI panels immediately.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <!-- Plugin 1: Tailscale Cluster -->
+          <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-cyan-500/40 transition">
+            <input id="plugin_cluster_enabled" type="checkbox" checked onchange="togglePlugin('cluster', this.checked)" class="accent-cyan-400 w-4 h-4 mt-0.5" />
+            <div>
+              <div class="font-bold text-cyan-300">🌐 Tailscale Multi-Computer Cluster <span class="text-[10px] font-mono text-slate-500">(cluster.py)</span></div>
+              <p class="text-slate-400 mt-0.5">Run crawler on 2+ computers over Tailscale (Coordinator + Worker nodes).</p>
+            </div>
+          </label>
+
+          <!-- Plugin 2: Gephi Streaming & Sync -->
+          <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-sky-500/40 transition">
+            <input id="plugin_gephi_enabled" type="checkbox" checked onchange="togglePlugin('gephi', this.checked)" class="accent-sky-400 w-4 h-4 mt-0.5" />
+            <div>
+              <div class="font-bold text-sky-300">🕸️ Gephi Graph Streaming & Sync <span class="text-[10px] font-mono text-slate-500">(gephi.py)</span></div>
+              <p class="text-slate-400 mt-0.5">Live node/edge streaming, on-demand PC Master Server push, and pull stream endpoint.</p>
+            </div>
+          </label>
+
+          <!-- Plugin 3: Discord Webhook & 2-Way Bot -->
+          <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-indigo-500/40 transition">
+            <input id="plugin_discord_enabled" type="checkbox" checked onchange="togglePlugin('discord', this.checked)" class="accent-indigo-400 w-4 h-4 mt-0.5" />
+            <div>
+              <div class="font-bold text-indigo-300">💬 Discord Webhook & 2-Way Bot <span class="text-[10px] font-mono text-slate-500">(discord_integration.py)</span></div>
+              <p class="text-slate-400 mt-0.5">Rich Embed notifications, periodic progress bars, and interactive <code>!duo</code> commands.</p>
+            </div>
+          </label>
+
+          <!-- Plugin 4: User Profile Viewer Tab -->
+          <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-emerald-500/40 transition">
+            <input id="plugin_viewer_enabled" type="checkbox" checked onchange="togglePlugin('viewer', this.checked)" class="accent-emerald-400 w-4 h-4 mt-0.5" />
+            <div>
+              <div class="font-bold text-emerald-300">👤 User Profile Viewer Tab <span class="text-[10px] font-mono text-slate-500">(profile_viewer.py)</span></div>
+              <p class="text-slate-400 mt-0.5">Interactive profile inspector tab with courses (Chess/Math/Music) and clickable friends.</p>
+            </div>
+          </label>
+
+          <!-- Plugin 5: Graph & CSV File Exports -->
+          <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-purple-500/40 transition sm:col-span-2">
+            <input id="plugin_exports_enabled" type="checkbox" checked onchange="togglePlugin('exports', this.checked)" class="accent-purple-400 w-4 h-4 mt-0.5" />
+            <div>
+              <div class="font-bold text-purple-300">📦 Graph & CSV File Exports <span class="text-[10px] font-mono text-slate-500">(exporters.py)</span></div>
+              <p class="text-slate-400 mt-0.5">1-click browser downloads for Gephi .GEXF, Cytoscape .GraphML, Edge .CSV, and interactive HTML maps.</p>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <!-- 1. Duolingo API & Authentication -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-4">
         <h2 class="text-base font-extrabold text-emerald-400 uppercase tracking-wider">1. Duolingo API & Authentication</h2>
         <div>
@@ -507,20 +606,70 @@
         </div>
       </div>
 
-      <!-- 2. Home Server -> PC Gephi On-Demand Sync -->
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-5">
-        <h2 class="text-base font-extrabold text-sky-400 uppercase tracking-wider">2. Syncing Home Server with Gephi on Your PC</h2>
+      <!-- 2. Tailscale Multi-Computer Cluster Mode (Hidden when plugin_cluster_enabled == false) -->
+      <div id="settings-card-cluster" class="bg-slate-900 border border-cyan-500/30 rounded-2xl p-6 shadow-lg space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-extrabold text-cyan-400 uppercase tracking-wider">2. Tailscale Multi-Computer Distributed Crawling</h2>
+          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">Plugin: cluster.py</span>
+        </div>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          To crawl on <strong>2 computers at the same time</strong> over Tailscale without duplicate work or split databases:
+          leave Computer 1 (e.g. your Home Server at <code>100.118.216.8:8000</code>) set to <strong>👑 Primary Coordinator Server</strong>, and set Computer 2 to <strong>🔗 Tailscale Worker Node</strong> pointed at Computer 1's Tailscale URL.
+        </p>
 
-        <!-- Method A: Gephi Pull Stream or GEXF Download (Zero Firewall Setup on PC!) -->
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-5">
+            <label class="block text-xs font-medium text-slate-400 mb-1">This Computer's Cluster Role</label>
+            <select id="cluster_mode" onchange="syncClusterMode(this.value)"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-semibold">
+              <option value="primary">👑 Primary Coordinator Server (Holds Master DB & Queue)</option>
+              <option value="worker">🔗 Tailscale Worker Node (Leases Tasks from Primary Server)</option>
+            </select>
+          </div>
+          <div class="sm:col-span-4">
+            <label class="block text-xs font-medium text-slate-400 mb-1">This Computer's Node Name</label>
+            <input id="cluster_node_name" type="text" onchange="saveSettings()" placeholder="e.g. Gaming-PC-2"
+              class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+          </div>
+          <div class="sm:col-span-3">
+            <label class="block text-xs font-medium text-slate-400 mb-1">Lease Batch Size (1–16)</label>
+            <input id="cluster_batch_size" type="number" min="1" max="16" value="4" onchange="saveSettings()"
+              class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+          <div class="sm:col-span-7">
+            <label class="block text-xs font-medium text-slate-400 mb-1">Primary Server Tailscale URL (Used when Role = Tailscale Worker Node)</label>
+            <input id="cluster_primary_url" type="text" onchange="syncPrimaryUrl(this.value)" placeholder="http://100.118.216.8:8000"
+              class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-cyan-300 font-mono text-sm" />
+          </div>
+          <div class="sm:col-span-3">
+            <label class="block text-xs font-medium text-slate-400 mb-1">Optional Shared Secret</label>
+            <input id="cluster_secret" type="password" onchange="saveSettings()" placeholder="(Optional)"
+              class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+          </div>
+          <div class="sm:col-span-2">
+            <button onclick="testClusterConnection()" class="w-full px-3 py-2 rounded-xl text-xs font-bold bg-cyan-600/30 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40">
+              🔌 Test Link
+            </button>
+          </div>
+        </div>
+        <p id="cluster-status-note" class="text-xs italic text-cyan-300"></p>
+      </div>
+
+      <!-- 3. Home Server -> PC Gephi On-Demand Sync (Hidden when plugin_gephi_enabled == false) -->
+      <div id="settings-card-gephi" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-extrabold text-sky-400 uppercase tracking-wider">3. Syncing Home Server with Gephi on Your PC</h2>
+          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30">Plugin: gephi.py</span>
+        </div>
+
         <div class="bg-slate-950/70 border border-emerald-500/30 rounded-xl p-4 space-y-2">
-          <div class="text-xs font-bold text-emerald-400 uppercase">Option A (Easiest — No PC Firewall Changes Needed): Pull from Home Server</div>
+          <div class="text-xs font-bold text-emerald-400 uppercase">Option A (Zero PC Firewall Setup): Pull Stream from Home Server</div>
           <p class="text-xs text-slate-300 leading-relaxed">
-            Whenever you open Gephi on your PC and want to inspect the current graph, you can either:
+            In Gephi's <strong>Streaming → Client</strong> panel, connect directly to this Home Server's Pull Stream URL:
           </p>
-          <ul class="text-xs text-slate-300 list-disc list-inside space-y-1">
-            <li>Click <strong>🌐 Download .GEXF</strong> on the Scraper tab and open it in Gephi (<strong>File → Open</strong>), <em>OR</em></li>
-            <li>In Gephi's <strong>Streaming → Client</strong> panel, connect directly to this Home Server's Pull Stream URL:</li>
-          </ul>
           <div class="flex items-center gap-2 pt-1">
             <input id="gephi-pull-url" type="text" readonly
               class="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 font-mono text-xs" />
@@ -530,13 +679,8 @@
           </div>
         </div>
 
-        <!-- Method B: Home Server Pushes to PC's Gephi Master Server -->
         <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
           <div class="text-xs font-bold text-sky-400 uppercase">Option B: Push from Home Server to Your PC's Gephi Master Server</div>
-          <p class="text-xs text-slate-300 leading-relaxed">
-            If you start Gephi's <strong>Master Server</strong> on your PC (and allow port <code>8080</code> through your PC's firewall), click <strong>📍 Use My PC's IP</strong> below to automatically fill in your PC's LAN IP address, then click <strong>📤 Push Entire DB to Gephi Now</strong> whenever you want to look.
-          </p>
-
           <label class="flex items-center gap-2.5 cursor-pointer text-sm">
             <input id="settings_gephi_enabled" type="checkbox" onchange="syncGephiToggle(this.checked)" class="accent-emerald-500 w-4 h-4" />
             <span>🔴 Also stream nodes live while crawling (only check when Gephi is open on your PC)</span>
@@ -544,9 +688,9 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
             <div class="sm:col-span-6">
-              <label class="block text-xs font-medium text-slate-400 mb-1">Your PC's LAN IP Address</label>
+              <label class="block text-xs font-medium text-slate-400 mb-1">Your PC's LAN / Tailscale IP Address</label>
               <div class="flex gap-2">
-                <input id="gephi_host" type="text" onchange="saveSettings()" placeholder="e.g. 192.168.1.50"
+                <input id="gephi_host" type="text" onchange="saveSettings()" placeholder="e.g. 100.x.y.z or 192.168.1.50"
                   class="flex-1 px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
                 <button onclick="detectMyPcIp()" class="px-3 py-2 rounded-xl text-xs font-bold bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 whitespace-nowrap">
                   📍 Use My PC's IP
@@ -572,22 +716,17 @@
             <button onclick="pushDbToGephi()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
               📤 Push Entire DB to Gephi Now
             </button>
-            <button onclick="backfillStreaks()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700">
-              ⚡ Backfill Missing Streaks
-            </button>
             <button onclick="clearGephi()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-red-300 border border-slate-700">
               🧹 Clear Gephi Workspace
             </button>
           </div>
-          <p id="gephi-status-note" class="text-xs italic text-sky-400">
-            Tip: Click '📍 Use My PC's IP' from your PC's browser to automatically detect your PC's LAN IP.
-          </p>
+          <p id="gephi-status-note" class="text-xs italic text-sky-400"></p>
         </div>
       </div>
 
-      <!-- 3. Database & Save Actions -->
+      <!-- 4. Database & Save Actions -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-4">
-        <h2 class="text-base font-extrabold text-purple-400 uppercase tracking-wider">3. Database & Persistent Storage</h2>
+        <h2 class="text-base font-extrabold text-purple-400 uppercase tracking-wider">4. Database & Persistent Storage</h2>
         <div class="flex flex-wrap items-end gap-3">
           <div class="flex-1">
             <label class="block text-xs font-medium text-slate-400 mb-1">SQLite Database Filename (Stored on Home Server in ./data)</label>
@@ -603,20 +742,15 @@
         </div>
       </div>
 
-      <!-- 4. Discord Webhook & Two-Way Interactive Bot Control -->
-      <div class="bg-slate-900 border border-indigo-500/30 rounded-2xl p-6 shadow-lg space-y-5">
+      <!-- 5. Discord Webhook & Two-Way Interactive Bot Control (Hidden when plugin_discord_enabled == false) -->
+      <div id="settings-card-discord" class="bg-slate-900 border border-indigo-500/30 rounded-2xl p-6 shadow-lg space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-base font-extrabold text-indigo-400 uppercase tracking-wider">4. Discord Webhook, Periodic Updates & Interactive Commands</h2>
-          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Rich Embeds + Two-Way Control</span>
+          <h2 class="text-base font-extrabold text-indigo-400 uppercase tracking-wider">5. Discord Webhook, Periodic Updates & Interactive Commands</h2>
+          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Plugin: discord_integration.py</span>
         </div>
 
-        <!-- Part A: Outgoing Discord Webhook, Log Verbosity & Periodic Progress Embeds -->
         <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
           <div class="text-xs font-bold text-indigo-300 uppercase">A. Outgoing Discord Webhook, Rich Embeds & Periodic Progress Updates</div>
-          <p class="text-xs text-slate-300 leading-relaxed">
-            In Discord, go to <strong>Channel Settings → Integrations → Webhooks → New Webhook</strong>, copy the Webhook URL, and paste it below. All messages (start, stop, milestones, periodic updates, and batched logs) are sent as color-coded <strong>Discord Rich Embeds</strong>.
-          </p>
-
           <label class="flex items-center gap-2.5 cursor-pointer text-sm text-indigo-300 font-semibold">
             <input id="discord_webhook_enabled" type="checkbox" onchange="syncDiscordToggle(this.checked)" class="accent-indigo-500 w-4 h-4" />
             <span>💬 Enable Outgoing Discord Webhook Rich Embeds</span>
@@ -641,7 +775,6 @@
             </div>
           </div>
 
-          <!-- Periodic Progress Updates Box -->
           <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 space-y-3 mt-2">
             <label class="flex items-center gap-2.5 cursor-pointer text-sm text-sky-300 font-semibold">
               <input id="discord_periodic_enabled" type="checkbox" checked onchange="syncDiscordPeriodic(this.checked)" class="accent-sky-400 w-4 h-4" />
@@ -674,13 +807,8 @@
           </div>
         </div>
 
-        <!-- Part B: Two-Way Interactive Discord Commands -->
         <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-          <div class="text-xs font-bold text-emerald-400 uppercase">B. Two-Way Interactive Commands in Discord (Zero Port-Forwarding Needed)</div>
-          <p class="text-xs text-slate-300 leading-relaxed">
-            Want to type commands like <code>!duo status</code>, <code>!duo start username</code>, <code>!duo depth 3</code>, <code>!duo periodic 60 20</code>, <code>!duo resume</code>, <code>!duo stop</code>, or <code>!duo user username</code> straight in your Discord channel? Add a Discord Bot Token with <em>Read Message History / Message Content Intent</em> and the Channel ID below:
-          </p>
-
+          <div class="text-xs font-bold text-emerald-400 uppercase">B. Two-Way Interactive Commands in Discord</div>
           <label class="flex items-center gap-2.5 cursor-pointer text-sm text-emerald-300 font-semibold">
             <input id="discord_commands_enabled" type="checkbox" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
             <span>🤖 Listen for Interactive Commands in Discord Channel</span>
@@ -704,9 +832,8 @@
             </div>
           </div>
 
-          <!-- Test Command Runner Directly from Web UI -->
           <div class="pt-2">
-            <label class="block text-xs font-medium text-slate-400 mb-1">Test / Run a Discord Command Now (Also posts response to Discord):</label>
+            <label class="block text-xs font-medium text-slate-400 mb-1">Test / Run a Discord Command Now:</label>
             <div class="flex gap-2">
               <input id="discord-test-cmd-input" type="text" value="!duo status"
                 onkeydown="if(event.key==='Enter') runDiscordCommandFromWeb()"
@@ -716,20 +843,6 @@
               </button>
             </div>
           </div>
-
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3 text-xs font-mono text-slate-300 space-y-1">
-            <div class="text-slate-400 font-sans font-bold mb-1">Interactive Discord Commands Cheat Sheet:</div>
-            <div><span class="text-emerald-400">!duo help</span> — List all interactive commands in Discord</div>
-            <div><span class="text-emerald-400">!duo status</span> — Post live crawl stats, depth queue & DB totals</div>
-            <div><span class="text-emerald-400">!duo start [username]</span> — Start a new crawl (optionally set starting user)</div>
-            <div><span class="text-emerald-400">!duo resume</span> / <span class="text-emerald-400">!duo stop</span> — Resume or pause/checkpoint a crawl</div>
-            <div><span class="text-emerald-400">!duo depth &lt;N|off&gt;</span> / <span class="text-emerald-400">!duo profiles &lt;N|off&gt;</span> — Expand depth or profile limit on the fly</div>
-            <div><span class="text-emerald-400">!duo threads &lt;1-16&gt;</span> — Change number of parallel crawler worker threads</div>
-            <div><span class="text-emerald-400">!duo periodic &lt;on|off|sec&gt; [profiles]</span> — Configure periodic progress update embeds</div>
-            <div><span class="text-emerald-400">!duo loglevel &lt;off|errors|milestones|normal|verbose&gt;</span> — Change Discord log level</div>
-            <div><span class="text-emerald-400">!duo user &lt;username&gt;</span> — Look up any Duolingo profile, courses & streak</div>
-            <div><span class="text-emerald-400">!duo gephi</span> / <span class="text-emerald-400">!duo backfill</span> — Push DB to PC Gephi or backfill streaks</div>
-          </div>
           <p id="discord-status-note" class="text-xs italic text-indigo-300"></p>
         </div>
       </div>
@@ -737,6 +850,9 @@
   </main>
 
   <script>
+    // =========================================================================
+    // FRONTEND MODULE 1: STATE & INITIALIZATION
+    // =========================================================================
     let logCursor = 0;
     let logBuffer = [];
     const MAX_BROWSER_LOG_LINES = 2500;
@@ -769,6 +885,67 @@
       }
     });
 
+    // =========================================================================
+    // FRONTEND MODULE 2: MODULAR PLUGINS CONTROLLER
+    // =========================================================================
+    async function togglePlugin(pluginId, enabled) {
+      const res = await fetch("/api/plugins/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: pluginId, enabled: enabled })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        applyPluginVisibility(data.settings);
+        showToast(`Plugin '${pluginId}' ${enabled ? "enabled" : "disabled"}.`, enabled ? "success" : "info");
+      }
+    }
+
+    function applyPluginVisibility(cfg) {
+      const clusterOn = cfg.plugin_cluster_enabled !== false;
+      const gephiOn = cfg.plugin_gephi_enabled !== false;
+      const discordOn = cfg.plugin_discord_enabled !== false;
+      const viewerOn = cfg.plugin_viewer_enabled !== false;
+      const exportsOn = cfg.plugin_exports_enabled !== false;
+
+      document.getElementById("plugin_cluster_enabled").checked = clusterOn;
+      document.getElementById("plugin_gephi_enabled").checked = gephiOn;
+      document.getElementById("plugin_discord_enabled").checked = discordOn;
+      document.getElementById("plugin_viewer_enabled").checked = viewerOn;
+      document.getElementById("plugin_exports_enabled").checked = exportsOn;
+
+      // 1. Cluster UI elements (cluster.py)
+      document.getElementById("scraper_cluster_mode").classList.toggle("hidden", !clusterOn);
+      document.getElementById("role-badge").classList.toggle("hidden", !clusterOn);
+      document.getElementById("settings-card-cluster").classList.toggle("hidden", !clusterOn);
+      if (!clusterOn) {
+        document.getElementById("worker-mode-banner").classList.add("hidden");
+        document.getElementById("cluster-workers-card").classList.add("hidden");
+        document.getElementById("btn-start-crawl").textContent = "▶ Start New Crawl";
+      } else {
+        updateClusterRoleUI(cfg.cluster_mode || "primary");
+      }
+
+      // 2. Gephi UI elements (gephi.py)
+      document.getElementById("gephi-live-toggle-row").classList.toggle("hidden", !gephiOn);
+      document.getElementById("btn-push-gephi").classList.toggle("hidden", !gephiOn);
+      document.getElementById("settings-card-gephi").classList.toggle("hidden", !gephiOn);
+
+      // 3. Discord UI elements (discord_integration.py)
+      document.getElementById("discord-quick-row").classList.toggle("hidden", !discordOn);
+      document.getElementById("settings-card-discord").classList.toggle("hidden", !discordOn);
+      document.getElementById("quick-integrations-box").classList.toggle("hidden", !gephiOn && !discordOn);
+
+      // 4. User Profile Viewer Tab (profile_viewer.py)
+      document.getElementById("tab-btn-viewer").classList.toggle("hidden", !viewerOn);
+
+      // 5. File Exports Grid (exporters.py)
+      document.getElementById("export-buttons-grid").classList.toggle("hidden", !exportsOn);
+    }
+
+    // =========================================================================
+    // FRONTEND MODULE 3: ACTIVITY TERMINAL & UI SHELL
+    // =========================================================================
     function renderLogBuffer() {
       const term = document.getElementById("log-terminal");
       const newestTop = document.getElementById("log-newest-top").checked;
@@ -800,26 +977,6 @@
         term.scrollTop = 0;
       } else {
         term.scrollTop = term.scrollHeight;
-      }
-    }
-
-    function copyGephiPullUrl() {
-      const pullInput = document.getElementById("gephi-pull-url");
-      navigator.clipboard.writeText(pullInput.value);
-      showToast("Copied Home Server Gephi Stream URL!", "success");
-    }
-
-    async function detectMyPcIp() {
-      try {
-        const res = await fetch("/api/client-ip");
-        const data = await res.json();
-        if (data.ip) {
-          document.getElementById("gephi_host").value = data.ip;
-          await saveSettings(false);
-          showToast(`Detected your PC's IP: ${data.ip}`, "success");
-        }
-      } catch (e) {
-        showToast("Could not detect client IP.", "error");
       }
     }
 
@@ -860,36 +1017,81 @@
         document.getElementById(`page-${t}`).classList.toggle("hidden", t !== tab);
         const btn = document.getElementById(`tab-btn-${t}`);
         if (t === tab) {
-          btn.className = "px-4 py-2 rounded-lg text-sm font-bold transition bg-emerald-500 text-white shadow";
+          btn.classList.remove("text-slate-300", "hover:text-white");
+          btn.classList.add("bg-emerald-500", "text-white", "shadow");
         } else {
-          btn.className = "px-4 py-2 rounded-lg text-sm font-bold transition text-slate-300 hover:text-white";
+          btn.classList.remove("bg-emerald-500", "text-white", "shadow");
+          btn.classList.add("text-slate-300", "hover:text-white");
         }
       });
     }
 
-    function switchViewerSubtab(sub) {
-      ["overview", "courses", "raw"].forEach(s => {
-        document.getElementById(`subtab-${s}`).classList.toggle("hidden", s !== sub);
-        const btn = document.getElementById(`subtab-btn-${s}`);
-        btn.className = s === sub
-          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white"
-          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
-      });
+    // =========================================================================
+    // FRONTEND MODULE 4: SETTINGS & PLUGIN CONTROLS
+    // =========================================================================
+    function copyGephiPullUrl() {
+      const pullInput = document.getElementById("gephi-pull-url");
+      navigator.clipboard.writeText(pullInput.value);
+      showToast("Copied Home Server Gephi Stream URL!", "success");
     }
 
-    function switchFriendsTab(kind) {
-      ["following", "followers"].forEach(k => {
-        document.getElementById(`ftab-${k}`).classList.toggle("hidden", k !== kind);
-        const btn = document.getElementById(`ftab-btn-${k}`);
-        btn.className = k === kind
-          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white"
-          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
-      });
+    async function detectMyPcIp() {
+      try {
+        const res = await fetch("/api/client-ip");
+        const data = await res.json();
+        if (data.ip) {
+          document.getElementById("gephi_host").value = data.ip;
+          await saveSettings(false);
+          showToast(`Detected your PC's IP: ${data.ip}`, "success");
+        }
+      } catch (e) {
+        showToast("Could not detect client IP.", "error");
+      }
     }
 
     function toggleJwtVisibility() {
       const input = document.getElementById("jwt_token");
       input.type = input.type === "password" ? "text" : "password";
+    }
+
+    function updateClusterRoleUI(mode) {
+      const clusterOn = document.getElementById("plugin_cluster_enabled").checked;
+      const isWorker = clusterOn && (mode === "worker");
+      document.getElementById("worker-mode-banner").classList.toggle("hidden", !isWorker);
+      const badge = document.getElementById("role-badge");
+      const startBtn = document.getElementById("btn-start-crawl");
+      if (isWorker) {
+        badge.textContent = "Tailscale Worker Node";
+        badge.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30";
+        startBtn.textContent = "▶ Start Worker Node";
+      } else {
+        badge.textContent = "Primary Coordinator";
+        badge.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30";
+        startBtn.textContent = "▶ Start New Crawl";
+      }
+      badge.classList.toggle("hidden", !clusterOn);
+    }
+
+    function syncClusterMode(mode) {
+      document.getElementById("cluster_mode").value = mode;
+      document.getElementById("scraper_cluster_mode").value = mode;
+      updateClusterRoleUI(mode);
+      saveSettings();
+    }
+
+    function syncPrimaryUrl(url) {
+      document.getElementById("cluster_primary_url").value = url;
+      document.getElementById("scraper_primary_url").value = url;
+      saveSettings();
+    }
+
+    async function testClusterConnection() {
+      await saveSettings(false);
+      const res = await fetch("/api/cluster/test", { method: "POST" });
+      const data = await res.json();
+      const note = document.getElementById("cluster-status-note");
+      if (note) note.textContent = data.message;
+      showToast(data.message, data.ok ? "success" : "error");
     }
 
     function syncOrderMode(val) {
@@ -936,7 +1138,7 @@
     }
 
     function toggleDiscordSecrets() {
-      ["discord_webhook_url", "discord_bot_token"].forEach(id => {
+      ["discord_webhook_url", "discord_bot_token", "cluster_secret"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.type = el.type === "password" ? "text" : "password";
       });
@@ -1045,6 +1247,19 @@
       document.getElementById("discord_bot_token").value = cfg.discord_bot_token || "";
       document.getElementById("discord_channel_id").value = cfg.discord_channel_id || "";
       document.getElementById("discord_command_prefix").value = cfg.discord_command_prefix || "!duo";
+
+      const cMode = cfg.cluster_mode || "primary";
+      document.getElementById("cluster_mode").value = cMode;
+      document.getElementById("scraper_cluster_mode").value = cMode;
+      const pUrl = cfg.cluster_primary_url || "http://100.118.216.8:8000";
+      document.getElementById("cluster_primary_url").value = pUrl;
+      document.getElementById("scraper_primary_url").value = pUrl;
+      document.getElementById("cluster_node_name").value = cfg.cluster_node_name || "Tailscale-Node-2";
+      document.getElementById("cluster_secret").value = cfg.cluster_secret || "";
+      document.getElementById("cluster_batch_size").value = cfg.cluster_batch_size ?? 4;
+
+      applyPluginVisibility(cfg);
+
       if (!document.getElementById("viewer-search-input").value) {
         document.getElementById("viewer-search-input").value = cfg.start_username || "DuoOwl";
       }
@@ -1055,6 +1270,11 @@
       let direction = "both";
       document.getElementsByName("crawl_direction").forEach(r => { if (r.checked) direction = r.value; });
       return {
+        plugin_cluster_enabled: document.getElementById("plugin_cluster_enabled").checked,
+        plugin_gephi_enabled: document.getElementById("plugin_gephi_enabled").checked,
+        plugin_discord_enabled: document.getElementById("plugin_discord_enabled").checked,
+        plugin_viewer_enabled: document.getElementById("plugin_viewer_enabled").checked,
+        plugin_exports_enabled: document.getElementById("plugin_exports_enabled").checked,
         start_username: document.getElementById("start_username").value.trim() || "DuoOwl",
         crawl_direction: direction,
         crawl_order_mode: document.getElementById("crawl_order_mode").value,
@@ -1082,7 +1302,12 @@
         discord_commands_enabled: document.getElementById("discord_commands_enabled").checked,
         discord_bot_token: document.getElementById("discord_bot_token").value.trim(),
         discord_channel_id: document.getElementById("discord_channel_id").value.trim(),
-        discord_command_prefix: document.getElementById("discord_command_prefix").value.trim() || "!duo"
+        discord_command_prefix: document.getElementById("discord_command_prefix").value.trim() || "!duo",
+        cluster_mode: document.getElementById("cluster_mode").value,
+        cluster_primary_url: document.getElementById("cluster_primary_url").value.trim(),
+        cluster_node_name: document.getElementById("cluster_node_name").value.trim() || "Tailscale-Node-2",
+        cluster_secret: document.getElementById("cluster_secret").value.trim(),
+        cluster_batch_size: Math.max(1, Math.min(16, parseInt(document.getElementById("cluster_batch_size").value || "4", 10)))
       };
     }
 
@@ -1093,8 +1318,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
-      if (notify && res.ok) {
-        showToast("Settings saved!", "success");
+      if (res.ok) {
+        const data = await res.json();
+        applyPluginVisibility(data.settings);
+        if (notify) showToast("Settings saved!", "success");
       }
     }
 
@@ -1107,6 +1334,9 @@
       }
     }
 
+    // =========================================================================
+    // FRONTEND MODULE 5: CRAWLER & GEPHI ACTIONS
+    // =========================================================================
     async function startCrawl() {
       await saveSettings(false);
       document.getElementById("log-auto-follow").checked = true;
@@ -1179,9 +1409,29 @@
       showToast(data.message, data.ok ? "success" : "error");
     }
 
-    // ---------------------------------------------------------------
-    // USER PROFILE VIEWER LOGIC
-    // ---------------------------------------------------------------
+    // =========================================================================
+    // FRONTEND MODULE 6: USER PROFILE VIEWER CONTROLLER
+    // =========================================================================
+    function switchViewerSubtab(sub) {
+      ["overview", "courses", "raw"].forEach(s => {
+        document.getElementById(`subtab-${s}`).classList.toggle("hidden", s !== sub);
+        const btn = document.getElementById(`subtab-btn-${s}`);
+        btn.className = s === sub
+          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white"
+          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
+      });
+    }
+
+    function switchFriendsTab(kind) {
+      ["following", "followers"].forEach(k => {
+        document.getElementById(`ftab-${k}`).classList.toggle("hidden", k !== kind);
+        const btn = document.getElementById(`ftab-btn-${k}`);
+        btn.className = k === kind
+          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white"
+          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
+      });
+    }
+
     function searchViewerProfile() {
       const uname = document.getElementById("viewer-search-input").value.trim();
       if (!uname) return;
@@ -1337,9 +1587,9 @@
         .replace(/"/g, "&quot;");
     }
 
-    // ---------------------------------------------------------------
-    // LIVE POLLING LOOP (Telemetry, Buttons, Activity Log)
-    // ---------------------------------------------------------------
+    // =========================================================================
+    // FRONTEND MODULE 7: LIVE TELEMETRY & LOG POLLING LOOP
+    // =========================================================================
     async function pollStatus() {
       try {
         const res = await fetch(`/api/status?since=${logCursor}`);
@@ -1359,12 +1609,29 @@
         document.getElementById("stat-db-users").textContent = data.stats.db_users;
         document.getElementById("stat-db-edges").textContent = data.stats.db_edges;
 
+        const clusterOn = document.getElementById("plugin_cluster_enabled").checked;
+        if (clusterOn && data.cluster && data.cluster.workers && data.cluster.workers.length > 0) {
+          document.getElementById("cluster-workers-card").classList.remove("hidden");
+          document.getElementById("cluster-in-flight-badge").textContent = `${data.cluster.leased_in_flight} in-flight`;
+          const listEl = document.getElementById("cluster-workers-list");
+          listEl.innerHTML = data.cluster.workers.map(w => {
+            const dot = w.online ? "🟢" : "⚪";
+            return `<div class="flex justify-between"><span>${dot} <strong>${escapeHtml(w.node_name)}</strong> (${escapeHtml(w.ip)})</span><span class="text-emerald-400 font-bold">${w.crawled} crawled (${w.in_flight} active)</span></div>`;
+          }).join("");
+        } else {
+          document.getElementById("cluster-workers-card").classList.add("hidden");
+        }
+
         const isCrawling = data.is_crawling;
         document.getElementById("btn-start-crawl").disabled = isCrawling;
         document.getElementById("btn-stop-crawl").disabled = !isCrawling;
 
         const resumeBtn = document.getElementById("btn-resume-crawl");
-        if (!isCrawling && data.checkpoint && data.checkpoint.exists) {
+        const isWorkerMode = clusterOn && (document.getElementById("cluster_mode").value === "worker");
+        if (isWorkerMode) {
+          resumeBtn.disabled = true;
+          resumeBtn.textContent = "🔗 Tailscale Worker Mode (Use 'Start Worker Node' above)";
+        } else if (!isCrawling && data.checkpoint && data.checkpoint.exists) {
           resumeBtn.disabled = false;
           resumeBtn.textContent = `⏯ Resume Crawl (${data.checkpoint.visited_count} done, ${data.checkpoint.queue_count} in queue)`;
         } else {
@@ -1380,7 +1647,7 @@
         if (isCrawling) {
           pill.className = "flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
           dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping";
-          txt.textContent = "Crawling Active";
+          txt.textContent = isWorkerMode ? "Worker Active" : "Crawling Active";
         } else {
           pill.className = "flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700";
           dot.className = "w-2.5 h-2.5 rounded-full bg-slate-500";

@@ -1,24 +1,32 @@
+# File: settings.py
 """
-Persistent Settings Manager (With Automatic Schema Migration)
-=============================================================
+Persistent Settings Manager (With Automatic Schema Migration & Plugin Flags)
+============================================================================
 Loads, saves, and automatically upgrades user settings stored in JSON.
 """
 
 import json
 import os
+import socket
 
 
 class SettingsManager:
     """
     Loads, saves, and automatically migrates user settings in a local JSON file.
-    When new settings or format changes are introduced in future updates, old
-    settings files are seamlessly upgraded without losing saved data (like JWT tokens).
+    Includes modular `plugin_*_enabled` flags so unused subsystems can be turned off.
     """
 
-    CURRENT_SCHEMA_VERSION = 10
+    CURRENT_SCHEMA_VERSION = 12
 
     DEFAULT_SETTINGS = {
         "schema_version": CURRENT_SCHEMA_VERSION,
+        # Modular Plugin Enable/Disable Flags
+        "plugin_cluster_enabled": True,
+        "plugin_gephi_enabled": True,
+        "plugin_discord_enabled": True,
+        "plugin_viewer_enabled": True,
+        "plugin_exports_enabled": True,
+        # Core Crawler Settings
         "start_username": "DuoOwl",
         "crawl_direction": "both",
         "crawl_order_mode": "lowest_depth_first",
@@ -33,10 +41,12 @@ class SettingsManager:
         "jwt_token": "",
         "request_delay_sec": 0.2,
         "db_filename": "duolingo_network.db",
+        # Gephi Plugin Settings
         "gephi_streaming_enabled": False,
         "gephi_host": "192.168.1.100",
         "gephi_port": 8080,
         "gephi_workspace": "workspace1",
+        # Discord Plugin Settings
         "discord_webhook_enabled": False,
         "discord_webhook_url": "",
         "discord_log_level": "milestones",
@@ -46,10 +56,15 @@ class SettingsManager:
         "discord_commands_enabled": False,
         "discord_bot_token": "",
         "discord_channel_id": "",
-        "discord_command_prefix": "!duo"
+        "discord_command_prefix": "!duo",
+        # Tailscale Cluster Plugin Settings
+        "cluster_mode": "primary",
+        "cluster_primary_url": "http://100.118.216.8:8000",
+        "cluster_node_name": socket.gethostname() or "Tailscale-Node-2",
+        "cluster_secret": "",
+        "cluster_batch_size": 4
     }
 
-    # Maps legacy key names from older versions to the current schema keys
     LEGACY_KEY_MAP = {
         "username": "start_username",
         "crawl_mode": "crawl_direction",
@@ -95,24 +110,16 @@ class SettingsManager:
         return migrated_data
 
     def _migrate(self, loaded_dict):
-        """
-        Upgrades older or partial settings dictionaries to CURRENT_SCHEMA_VERSION.
-        1. Remaps any renamed legacy keys.
-        2. Backfills any missing new settings with DEFAULT_SETTINGS.
-        3. Coerces types safely so corrupted values fall back to defaults.
-        """
         old_version = loaded_dict.get("schema_version", 1)
         was_upgraded = (old_version != self.CURRENT_SCHEMA_VERSION)
 
         working = dict(loaded_dict)
 
-        # Step 1: Remap any legacy keys from older formats
         for old_key, new_key in self.LEGACY_KEY_MAP.items():
             if old_key in working and new_key not in working:
                 working[new_key] = working.pop(old_key)
                 was_upgraded = True
 
-        # Step 2: Merge with DEFAULT_SETTINGS so new features always have valid keys
         merged = dict(self.DEFAULT_SETTINGS)
         for key, default_val in self.DEFAULT_SETTINGS.items():
             if key == "schema_version":

@@ -1,3 +1,4 @@
+# File: duolingo_client.py
 """
 Duolingo API & Simulation Client
 ================================

@@ -1,3 +1,4 @@
+# File: database.py
 """
 SQLite Database Manager
 =======================
@@ -65,6 +66,7 @@ class DatabaseManager:
         # Incremental O(1) counters so get_counts() never runs a full B-tree scan during crawling
         self._total_users_count = 0
         self._total_edges_count = 0
+        self.cache_ready = False
         self.init_db()
 
     def close(self):
@@ -114,8 +116,6 @@ class DatabaseManager:
             # Drop redundant idx_follows_follower (follower is already the leading column of PRIMARY KEY)
             cursor.execute("DROP INDEX IF EXISTS idx_follows_follower")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(following)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_follows_lower_follower ON follows(LOWER(follower))")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_follows_lower_following ON follows(LOWER(following))")
 
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS crawl_checkpoint (
@@ -129,27 +129,61 @@ class DatabaseManager:
             """)
             self._conn.commit()
 
-            # Preload user lookup sets into RAM so negative cache lookups and bulk inserts skip SQLite SELECTs
-            cursor.execute("SELECT LOWER(username), user_id, raw_json, is_crawled FROM users")
+    def warmup_caches(self, log_fn=None):
+        """
+        Preloads lightweight username lookup sets and table counts into RAM without
+        ever copying large raw_json strings into Python memory.
+        Runs in a background thread at startup so the Web UI opens immediately.
+        """
+        if log_fn:
+            log_fn("[🗄️] Warming up in-memory index from SQLite database...")
+
+        with self._lock:
+            cursor = self._conn.cursor()
+            # SQLite evaluates raw_json flags in C so 0 bytes of raw_json are loaded into Python RAM
+            cursor.execute("""
+                SELECT
+                    LOWER(username),
+                    (user_id IS NOT NULL AND user_id != '' AND raw_json IS NOT NULL),
+                    CASE
+                        WHEN is_crawled = 1 THEN 1
+                        WHEN raw_json IS NOT NULL AND (
+                            INSTR(raw_json, '"courses"') > 0 OR INSTR(raw_json, '"creationDate"') > 0
+                        ) THEN 1
+                        ELSE 0
+                    END
+                FROM users
+            """)
             self._known_summary_users.clear()
             self._existing_users_set.clear()
             self._crawled_users_set.clear()
             row_count = 0
-            for low_u, uid, r_json, is_cr in cursor.fetchall():
-                row_count += 1
-                if not low_u:
-                    continue
-                self._existing_users_set.add(low_u)
-                if uid and r_json:
-                    self._known_summary_users.add(low_u)
-                if is_cr:
-                    self._crawled_users_set.add(low_u)
-                elif r_json and ('"courses"' in r_json or '"creationDate"' in r_json):
-                    self._crawled_users_set.add(low_u)
+            # Stream row-by-row with fetchmany() instead of fetchall() to keep RAM usage flat
+            while True:
+                rows = cursor.fetchmany(25000)
+                if not rows:
+                    break
+                for low_u, has_summary, is_cr in rows:
+                    row_count += 1
+                    if not low_u:
+                        continue
+                    self._existing_users_set.add(low_u)
+                    if has_summary:
+                        self._known_summary_users.add(low_u)
+                    if is_cr:
+                        self._crawled_users_set.add(low_u)
 
             self._total_users_count = row_count
             cursor.execute("SELECT COUNT(*) FROM follows")
             self._total_edges_count = cursor.fetchone()[0]
+            self.cache_ready = True
+
+        if log_fn:
+            log_fn(
+                f"[✔] Database ready: {self._total_users_count:,} users "
+                f"({len(self._crawled_users_set):,} fully crawled) & "
+                f"{self._total_edges_count:,} follow arrows loaded."
+            )
 
     def save_crawl_checkpoint(self, start_username, queue, visited, queued_set=None):
         """
