@@ -1,6 +1,6 @@
 services:
   duo-crawler:
-    build: .
+    image: ghcr.io/rooh2os/duo-crawler:latest
     container_name: duo-crawler
     restart: unless-stopped
     ports:
