@@ -1,0 +1,30 @@
+# Persistent Data & SQLite Databases (Never commit personal crawl data or tokens!)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local Settings (Contains your Duolingo JWT Token & Discord Bot/Webhook secrets)
+duolingo_crawler_settings.json
+
+# Exported Graph & CSV Snapshots
+*.gexf
+*.graphml
+*.csv
+duolingo_network.html
+
+# Python Virtual Environments & Bytecode
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

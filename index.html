@@ -1,0 +1,1372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Duolingo Network Crawler & Profile Viewer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background-color: #0f172a; color: #f8fafc; }
+    .duo-green { background-color: #58CC02; }
+    .duo-green:hover { background-color: #46a302; }
+    .duo-blue { background-color: #1CB0F6; }
+    .duo-blue:hover { background-color: #1490cc; }
+    .duo-red { background-color: #FF4B4B; }
+    .duo-red:hover { background-color: #dc3535; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #1e293b; }
+    ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navigation Bar -->
+  <header class="bg-slate-900 border-b border-slate-800 px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 sticky top-0 z-30">
+    <div class="flex items-center gap-3">
+      <span class="text-2xl">🦉</span>
+      <div>
+        <h1 class="text-lg font-extrabold tracking-tight text-white flex items-center gap-2">
+          Duolingo Network Crawler
+          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Home Server Edition</span>
+        </h1>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="flex items-center gap-2 bg-slate-800/80 p-1 rounded-xl border border-slate-700">
+      <button onclick="switchTab('scraper')" id="tab-btn-scraper" class="px-4 py-2 rounded-lg text-sm font-bold transition bg-emerald-500 text-white shadow">
+        🕷️ Scraper
+      </button>
+      <button onclick="switchTab('viewer')" id="tab-btn-viewer" class="px-4 py-2 rounded-lg text-sm font-bold transition text-slate-300 hover:text-white">
+        👤 User Profile Viewer
+      </button>
+      <button onclick="switchTab('settings')" id="tab-btn-settings" class="px-4 py-2 rounded-lg text-sm font-bold transition text-slate-300 hover:text-white">
+        ⚙️ Settings & Gephi Sync
+      </button>
+    </nav>
+
+    <!-- Live Status Pill -->
+    <div class="flex items-center gap-3">
+      <div id="crawl-status-pill" class="flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700">
+        <span id="crawl-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+        <span id="crawl-status-text">Idle</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Toast Notification Banner -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-md"></div>
+
+  <!-- Confirmation Modal -->
+  <div id="confirm-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl">
+      <h3 id="modal-title" class="text-lg font-bold text-white mb-2">Confirm Action</h3>
+      <p id="modal-body" class="text-sm text-slate-300 mb-6"></p>
+      <div class="flex justify-end gap-3">
+        <button onclick="closeConfirmModal()" class="px-4 py-2 rounded-xl text-sm font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700">Cancel</button>
+        <button id="modal-confirm-btn" class="px-4 py-2 rounded-xl text-sm font-bold duo-red text-white">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Content Container -->
+  <main class="flex-1 p-6 max-w-[1600px] w-full mx-auto">
+
+    <!-- =============================================================== -->
+    <!-- TAB 1: SCRAPER PAGE                                             -->
+    <!-- =============================================================== -->
+    <section id="page-scraper" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- Left Controls Column -->
+      <div class="lg:col-span-5 xl:col-span-4 flex flex-col gap-4">
+
+        <!-- 1. Starting Profile -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-3">1. Starting Profile</h2>
+          <label class="block text-xs font-medium text-slate-400 mb-1">Starting Duolingo Username</label>
+          <input id="start_username" type="text" onchange="saveSettings()" placeholder="e.g. DuoOwl"
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-500" />
+        </div>
+
+        <!-- 2. Crawl Direction & Order Mode -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-3">2. Crawl Direction & Order Mode</h2>
+          <div class="space-y-2 text-sm">
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="radio" name="crawl_direction" value="both" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
+              <span>Crawl Both (Followers & Following)</span>
+            </label>
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="radio" name="crawl_direction" value="followers" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
+              <span>Crawl Followers Only (Who follows them)</span>
+            </label>
+            <label class="flex items-center gap-2.5 cursor-pointer">
+              <input type="radio" name="crawl_direction" value="following" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
+              <span>Crawl Following Only (Who they follow)</span>
+            </label>
+          </div>
+
+          <hr class="border-slate-800 my-3.5" />
+
+          <label class="block text-xs font-medium text-slate-400 mb-1">Traversal Order Mode</label>
+          <select id="crawl_order_mode" onchange="syncOrderMode(this.value)"
+            class="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-500">
+            <option value="lowest_depth_first">Lowest Depth First (Finish lower depth before moving higher - BFS)</option>
+            <option value="deepest_first">Deepest First (Follow chains deep before backtracking - DFS)</option>
+            <option value="fifo">Standard FIFO Queue (First-In, First-Out discovery order)</option>
+            <option value="random">Random Walk (Pick random profiles from queue)</option>
+          </select>
+        </div>
+
+        <!-- 3. Stop Conditions -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-3">3. Crawl Stop Conditions</h2>
+          <div class="space-y-3 text-sm">
+            <div class="flex items-center justify-between gap-2">
+              <label class="flex items-center gap-2.5 cursor-pointer">
+                <input id="use_depth_limit" type="checkbox" onchange="updateStopRuleUI(); saveSettings();" class="accent-emerald-500 w-4 h-4" />
+                <span>Stop at Max Depth (hops)</span>
+              </label>
+              <input id="max_depth" type="number" min="1" max="999" onchange="updateStopRuleUI(); saveSettings();"
+                class="w-20 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm text-right" />
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <label class="flex items-center gap-2.5 cursor-pointer">
+                <input id="use_profiles_limit" type="checkbox" onchange="updateStopRuleUI(); saveSettings();" class="accent-emerald-500 w-4 h-4" />
+                <span>Stop at Max Profiles Crawled</span>
+              </label>
+              <input id="max_profiles" type="number" min="1" max="999999" onchange="updateStopRuleUI(); saveSettings();"
+                class="w-24 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm text-right" />
+            </div>
+
+            <hr class="border-slate-800" />
+
+            <label class="flex items-center gap-2.5 cursor-pointer font-semibold text-sky-400">
+              <input id="infinite_crawl" type="checkbox" onchange="updateStopRuleUI(); saveSettings();" class="accent-sky-400 w-4 h-4" />
+              <span>♾️ Infinite Crawl (Ignore limits & run until stopped)</span>
+            </label>
+
+            <label class="flex items-center gap-2.5 cursor-pointer font-semibold text-emerald-400 pt-1">
+              <input id="skip_scanned_profiles" type="checkbox" checked onchange="syncSkipScanned(this.checked)" class="accent-emerald-500 w-4 h-4" />
+              <span>⏭️ Pass Over Already-Scanned Accounts (Fast Depth Expansion)</span>
+            </label>
+
+            <p id="active-stop-rule-text" class="text-xs italic text-sky-400 bg-sky-950/40 border border-sky-800/50 rounded-xl p-2.5"></p>
+          </div>
+        </div>
+
+        <!-- 4. Gephi Sync (Home Server -> Your PC) -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
+          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-2">4. View in Gephi & Discord Sync</h2>
+          <p class="text-xs text-slate-400 mb-3">
+            Your home server crawls independently. When you open Gephi on your PC, download a <strong>.GEXF snapshot</strong>, connect Gephi to this server's Pull URL, or push to your PC's IP.
+          </p>
+          <label class="flex items-center gap-2.5 cursor-pointer text-sm mb-3">
+            <input id="gephi_streaming_enabled" type="checkbox" onchange="syncGephiToggle(this.checked)" class="accent-emerald-500 w-4 h-4" />
+            <span>🔴 Live Push to PC's Gephi While Crawling</span>
+          </label>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="pushDbToGephi()" class="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition">
+              📤 Push DB to PC Gephi
+            </button>
+            <button onclick="backfillStreaks()" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition">
+              ⚡ Backfill Missing Streaks
+            </button>
+          </div>
+          <div class="mt-3 pt-3 border-t border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label class="flex items-center gap-2 cursor-pointer text-xs text-indigo-300 font-semibold">
+                <input id="scraper_discord_enabled" type="checkbox" onchange="syncDiscordToggle(this.checked)" class="accent-indigo-500 w-4 h-4" />
+                <span>💬 Stream Rich Embeds to Discord</span>
+              </label>
+              <select id="scraper_discord_log_level" onchange="syncDiscordLogLevel(this.value)"
+                class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white">
+                <option value="off">Off</option>
+                <option value="errors">Errors Only</option>
+                <option value="milestones">Milestones</option>
+                <option value="normal">Normal (Rich Feed)</option>
+                <option value="verbose">Verbose (All)</option>
+              </select>
+            </div>
+            <label class="flex items-center gap-2 cursor-pointer text-xs text-sky-300">
+              <input id="scraper_discord_periodic" type="checkbox" checked onchange="syncDiscordPeriodic(this.checked)" class="accent-sky-400 w-3.5 h-3.5" />
+              <span>⏱️ Send Periodic Progress Embeds While Crawling</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 5. Action Buttons & Exports -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-2.5">
+          <button id="btn-start-crawl" onclick="startCrawl()" class="w-full py-3 rounded-xl font-bold text-sm text-white duo-green shadow-lg transition cursor-pointer">
+            ▶ Start New Crawl
+          </button>
+          <button id="btn-resume-crawl" onclick="resumeCrawl()" disabled class="w-full py-3 rounded-xl font-bold text-sm text-white duo-blue shadow-lg transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
+            ⏯ Resume Crawl (No saved queue)
+          </button>
+          <button id="btn-stop-crawl" onclick="stopCrawl()" disabled class="w-full py-3 rounded-xl font-bold text-sm text-white duo-red shadow-lg transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
+            ⏹ Stop Crawl
+          </button>
+
+          <div class="pt-2 grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <a href="/api/export/csv" class="text-center px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+              💾 Export CSV
+            </a>
+            <a href="/api/export/gexf" class="text-center px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
+              🌐 Download .GEXF
+            </a>
+            <a href="/api/export/graphml" class="text-center px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">
+              🌐 .GraphML
+            </a>
+            <a href="/api/export/html" class="col-span-2 text-center px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-300 border border-slate-700">
+              🕸️ Download Interactive HTML Map
+            </a>
+            <button onclick="confirmClearDb()" class="px-3 py-2 rounded-xl text-xs font-bold bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-800/50">
+              🗑 Clear DB
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Telemetry & Activity Log Column -->
+      <div class="lg:col-span-7 xl:col-span-8 flex flex-col gap-4">
+        <!-- Live Telemetry Cards -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="text-xs text-slate-400 font-medium">Crawled This Run</div>
+            <div id="stat-crawled" class="text-2xl font-extrabold text-emerald-400 mt-1">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="text-xs text-slate-400 font-medium">Current Depth</div>
+            <div id="stat-depth" class="text-2xl font-extrabold text-sky-400 mt-1">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div id="stat-depth-queue-label" class="text-xs text-slate-400 font-medium">Current Depth Queue</div>
+            <div id="stat-depth-queue" class="text-2xl font-extrabold text-cyan-400 mt-1">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="text-xs text-slate-400 font-medium">Total Queue Size</div>
+            <div id="stat-queue" class="text-2xl font-extrabold text-amber-400 mt-1">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="text-xs text-slate-400 font-medium">Total DB Users</div>
+            <div id="stat-db-users" class="text-2xl font-extrabold text-white mt-1">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="text-xs text-slate-400 font-medium">Total DB Follows</div>
+            <div id="stat-db-edges" class="text-2xl font-extrabold text-purple-400 mt-1">0</div>
+          </div>
+        </div>
+
+        <!-- Fixed-Height Scrollable Activity Log Terminal -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col shadow-lg">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300">Crawler Activity Log</h2>
+              <span id="log-line-count" class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700">0 lines</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <!-- Auto-Follow Checkbox (Terminal Auto-Scroll) -->
+              <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer select-none">
+                <input id="log-auto-follow" type="checkbox" checked onchange="scrollToLatestLog()" class="accent-emerald-500 w-3.5 h-3.5" />
+                <span>📌 Follow Log</span>
+              </label>
+              <!-- Reverse Order Toggle (Newest on Top vs Terminal Bottom) -->
+              <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer select-none">
+                <input id="log-newest-top" type="checkbox" onchange="renderLogBuffer()" class="accent-sky-400 w-3.5 h-3.5" />
+                <span>⬆️ Newest on Top</span>
+              </label>
+              <button onclick="scrollToLatestLog(true)" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
+                🎯 Jump to Latest
+              </button>
+              <button onclick="clearLogs()" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-red-300 border border-slate-700">
+                Clear Log
+              </button>
+            </div>
+          </div>
+          <!-- Fixed height (h-[600px]) forces a real scrollable terminal window instead of stretching the page -->
+          <pre id="log-terminal" class="h-[600px] max-h-[600px] bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-300 overflow-y-auto whitespace-pre-wrap leading-relaxed select-text"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =============================================================== -->
+    <!-- TAB 2: USER PROFILE VIEWER PAGE                                 -->
+    <!-- =============================================================== -->
+    <section id="page-viewer" class="hidden space-y-6">
+      <!-- Top Search & History Bar -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btn-exp-back" onclick="viewerGoBack()" disabled class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40">
+            ⬅ Back
+          </button>
+          <button id="btn-exp-forward" onclick="viewerGoForward()" disabled class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40">
+            Forward ➡
+          </button>
+
+          <div class="flex items-center gap-2 ml-2">
+            <input id="viewer-search-input" type="text" placeholder="Enter Duolingo username..."
+              onkeydown="if(event.key==='Enter') searchViewerProfile()"
+              class="px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm w-60 focus:outline-none focus:border-emerald-500" />
+            <button id="btn-viewer-search" onclick="searchViewerProfile()" class="px-4 py-2 rounded-xl text-sm font-bold text-white duo-green shadow">
+              🔍 View Profile
+            </button>
+            <button onclick="useViewerUserForCrawl()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700">
+              🕷️ Use as Scraper Start Profile
+            </button>
+          </div>
+        </div>
+        <div id="viewer-status-text" class="text-xs italic text-slate-400">
+          Enter a username above or click any user in the Following / Followers lists.
+        </div>
+      </div>
+
+      <!-- Profile Viewer Split Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Left 7 cols: Hero Card + Profile Sub-tabs -->
+        <div class="lg:col-span-7 flex flex-col gap-4">
+          <!-- Hero Card -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex items-center gap-5 shadow-lg">
+            <div class="relative w-20 h-20 rounded-full bg-slate-800 border-2 border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+              <img id="viewer-avatar-img" src="" alt="Avatar" class="hidden w-full h-full object-cover"
+                onerror="this.classList.add('hidden'); document.getElementById('viewer-avatar-fallback').classList.remove('hidden');" />
+              <span id="viewer-avatar-fallback" class="text-2xl font-extrabold text-sky-400">?</span>
+            </div>
+            <div class="flex-1 min-w-0">
+              <h2 id="viewer-display-name" class="text-xl font-extrabold text-white truncate">Search for a Duolingo User</h2>
+              <p id="viewer-handle" class="text-sm text-slate-400">@username &bull; ID: --</p>
+              <div class="flex flex-wrap gap-2 mt-3">
+                <span id="badge-streak" class="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">🔥 Streak: --</span>
+                <span id="badge-xp" class="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">⚡ Total XP: --</span>
+                <span id="badge-lang" class="px-3 py-1 rounded-lg text-xs font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30">🌍 Learning: --</span>
+                <span id="badge-plus" class="px-3 py-1 rounded-lg text-xs font-bold bg-purple-500/15 text-purple-400 border border-purple-500/30">👑 Status: --</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tabs: Overview / Courses / Raw API JSON -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex-1 flex flex-col min-h-[440px] shadow-lg">
+            <div class="flex gap-2 border-b border-slate-800 pb-3 mb-4">
+              <button onclick="switchViewerSubtab('overview')" id="subtab-btn-overview" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white">
+                Profile Overview
+              </button>
+              <button onclick="switchViewerSubtab('courses')" id="subtab-btn-courses" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
+                Courses (0)
+              </button>
+              <button onclick="switchViewerSubtab('raw')" id="subtab-btn-raw" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
+                All Raw API Data
+              </button>
+            </div>
+
+            <!-- Subtab 1: Overview -->
+            <div id="subtab-overview" class="flex-1">
+              <pre id="viewer-overview-pre" class="bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-200 whitespace-pre-wrap leading-relaxed h-[360px] overflow-y-auto">Enter a Duolingo username above and click 'View Profile' to inspect their profile details, courses, and clickable Following/Followers lists.</pre>
+            </div>
+
+            <!-- Subtab 2: Courses -->
+            <div id="subtab-courses" class="hidden flex-1 overflow-y-auto max-h-[360px]">
+              <table class="w-full text-left text-xs">
+                <thead class="text-slate-400 border-b border-slate-800 uppercase">
+                  <tr>
+                    <th class="py-2 px-3">Course Title</th>
+                    <th class="py-2 px-3">Language Pair</th>
+                    <th class="py-2 px-3 text-right">XP</th>
+                    <th class="py-2 px-3 text-right">Crowns</th>
+                    <th class="py-2 px-3">Course ID</th>
+                  </tr>
+                </thead>
+                <tbody id="viewer-courses-tbody" class="divide-y divide-slate-800/60"></tbody>
+              </table>
+            </div>
+
+            <!-- Subtab 3: Raw API Data -->
+            <div id="subtab-raw" class="hidden flex-1 overflow-y-auto max-h-[360px]">
+              <table class="w-full text-left text-xs font-mono">
+                <thead class="text-slate-400 border-b border-slate-800 uppercase">
+                  <tr>
+                    <th class="py-2 px-3 w-48">API Field</th>
+                    <th class="py-2 px-3">Value</th>
+                  </tr>
+                </thead>
+                <tbody id="viewer-raw-tbody" class="divide-y divide-slate-800/60"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right 5 cols: Clickable Following & Followers Lists -->
+        <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col min-h-[560px] shadow-lg">
+          <h3 class="text-base font-extrabold text-sky-400">👥 Friends & Connections</h3>
+          <p class="text-xs text-slate-400 mb-3">Click any user below to jump directly to their Duolingo profile:</p>
+
+          <div class="flex gap-2 border-b border-slate-800 pb-3 mb-3">
+            <button onclick="switchFriendsTab('following')" id="ftab-btn-following" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white">
+              Following (0)
+            </button>
+            <button onclick="switchFriendsTab('followers')" id="ftab-btn-followers" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
+              Followers (0)
+            </button>
+          </div>
+
+          <div id="ftab-following" class="flex-1 overflow-y-auto max-h-[450px]">
+            <table class="w-full text-left text-xs">
+              <thead class="text-slate-400 border-b border-slate-800 uppercase">
+                <tr>
+                  <th class="py-2 px-3">Username</th>
+                  <th class="py-2 px-3">Display Name</th>
+                  <th class="py-2 px-3 text-right">Total XP</th>
+                </tr>
+              </thead>
+              <tbody id="viewer-following-tbody" class="divide-y divide-slate-800/60"></tbody>
+            </table>
+          </div>
+
+          <div id="ftab-followers" class="hidden flex-1 overflow-y-auto max-h-[450px]">
+            <table class="w-full text-left text-xs">
+              <thead class="text-slate-400 border-b border-slate-800 uppercase">
+                <tr>
+                  <th class="py-2 px-3">Username</th>
+                  <th class="py-2 px-3">Display Name</th>
+                  <th class="py-2 px-3 text-right">Total XP</th>
+                </tr>
+              </thead>
+              <tbody id="viewer-followers-tbody" class="divide-y divide-slate-800/60"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =============================================================== -->
+    <!-- TAB 3: SETTINGS & GEPHI SYNC PAGE                               -->
+    <!-- =============================================================== -->
+    <section id="page-settings" class="hidden max-w-4xl mx-auto space-y-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-4">
+        <h2 class="text-base font-extrabold text-emerald-400 uppercase tracking-wider">1. Duolingo API & Authentication</h2>
+        <div>
+          <label class="block text-xs font-medium text-slate-400 mb-1">Duolingo JWT Bearer Token (Required for live Follower/Following lists)</label>
+          <div class="flex gap-2">
+            <input id="jwt_token" type="password" onchange="saveSettings()" placeholder="Paste your jwt_token cookie value here..."
+              class="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-500" />
+            <button onclick="toggleJwtVisibility()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
+              👁 Show / Hide
+            </button>
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2.5 cursor-pointer text-sm">
+          <input id="use_simulation" type="checkbox" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
+          <span>Use Demo Simulation Mode (Generate synthetic profiles offline without authentication)</span>
+        </label>
+
+        <label class="flex items-center gap-2.5 cursor-pointer text-sm text-emerald-300 font-medium">
+          <input id="settings_skip_scanned_profiles" type="checkbox" checked onchange="syncSkipScanned(this.checked)" class="accent-emerald-500 w-4 h-4" />
+          <span>⏭️ Pass Over Already-Scanned Accounts (Use cached SQLite connections instead of re-querying Duolingo API)</span>
+        </label>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1">Crawl Traversal Order Mode</label>
+            <select id="settings_crawl_order_mode" onchange="syncOrderMode(this.value)"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm">
+              <option value="lowest_depth_first">Lowest Depth First (BFS)</option>
+              <option value="deepest_first">Deepest First (DFS)</option>
+              <option value="fifo">Standard FIFO Queue</option>
+              <option value="random">Random Walk</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1">Delay Between Profile Requests (seconds)</label>
+            <input id="request_delay_sec" type="number" step="0.05" min="0.05" max="10" onchange="saveSettings()"
+              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. Home Server -> PC Gephi On-Demand Sync -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-5">
+        <h2 class="text-base font-extrabold text-sky-400 uppercase tracking-wider">2. Syncing Home Server with Gephi on Your PC</h2>
+
+        <!-- Method A: Gephi Pull Stream or GEXF Download (Zero Firewall Setup on PC!) -->
+        <div class="bg-slate-950/70 border border-emerald-500/30 rounded-xl p-4 space-y-2">
+          <div class="text-xs font-bold text-emerald-400 uppercase">Option A (Easiest — No PC Firewall Changes Needed): Pull from Home Server</div>
+          <p class="text-xs text-slate-300 leading-relaxed">
+            Whenever you open Gephi on your PC and want to inspect the current graph, you can either:
+          </p>
+          <ul class="text-xs text-slate-300 list-disc list-inside space-y-1">
+            <li>Click <strong>🌐 Download .GEXF</strong> on the Scraper tab and open it in Gephi (<strong>File → Open</strong>), <em>OR</em></li>
+            <li>In Gephi's <strong>Streaming → Client</strong> panel, connect directly to this Home Server's Pull Stream URL:</li>
+          </ul>
+          <div class="flex items-center gap-2 pt-1">
+            <input id="gephi-pull-url" type="text" readonly
+              class="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sky-300 font-mono text-xs" />
+            <button onclick="copyGephiPullUrl()" class="px-3 py-2 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+              📋 Copy Stream URL
+            </button>
+          </div>
+        </div>
+
+        <!-- Method B: Home Server Pushes to PC's Gephi Master Server -->
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="text-xs font-bold text-sky-400 uppercase">Option B: Push from Home Server to Your PC's Gephi Master Server</div>
+          <p class="text-xs text-slate-300 leading-relaxed">
+            If you start Gephi's <strong>Master Server</strong> on your PC (and allow port <code>8080</code> through your PC's firewall), click <strong>📍 Use My PC's IP</strong> below to automatically fill in your PC's LAN IP address, then click <strong>📤 Push Entire DB to Gephi Now</strong> whenever you want to look.
+          </p>
+
+          <label class="flex items-center gap-2.5 cursor-pointer text-sm">
+            <input id="settings_gephi_enabled" type="checkbox" onchange="syncGephiToggle(this.checked)" class="accent-emerald-500 w-4 h-4" />
+            <span>🔴 Also stream nodes live while crawling (only check when Gephi is open on your PC)</span>
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div class="sm:col-span-6">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Your PC's LAN IP Address</label>
+              <div class="flex gap-2">
+                <input id="gephi_host" type="text" onchange="saveSettings()" placeholder="e.g. 192.168.1.50"
+                  class="flex-1 px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+                <button onclick="detectMyPcIp()" class="px-3 py-2 rounded-xl text-xs font-bold bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 whitespace-nowrap">
+                  📍 Use My PC's IP
+                </button>
+              </div>
+            </div>
+            <div class="sm:col-span-3">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Port</label>
+              <input id="gephi_port" type="number" onchange="saveSettings()"
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+            </div>
+            <div class="sm:col-span-3">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Workspace Name</label>
+              <input id="gephi_workspace" type="text" onchange="saveSettings()"
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2 pt-2">
+            <button onclick="testGephi()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">
+              🔌 Test Connection to PC
+            </button>
+            <button onclick="pushDbToGephi()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
+              📤 Push Entire DB to Gephi Now
+            </button>
+            <button onclick="backfillStreaks()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700">
+              ⚡ Backfill Missing Streaks
+            </button>
+            <button onclick="clearGephi()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-red-300 border border-slate-700">
+              🧹 Clear Gephi Workspace
+            </button>
+          </div>
+          <p id="gephi-status-note" class="text-xs italic text-sky-400">
+            Tip: Click '📍 Use My PC's IP' from your PC's browser to automatically detect your PC's LAN IP.
+          </p>
+        </div>
+      </div>
+
+      <!-- 3. Database & Save Actions -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-4">
+        <h2 class="text-base font-extrabold text-purple-400 uppercase tracking-wider">3. Database & Persistent Storage</h2>
+        <div class="flex flex-wrap items-end gap-3">
+          <div class="flex-1">
+            <label class="block text-xs font-medium text-slate-400 mb-1">SQLite Database Filename (Stored on Home Server in ./data)</label>
+            <input id="db_filename" type="text"
+              class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+          </div>
+          <button onclick="saveSettings(true)" class="px-4 py-2.5 rounded-xl text-xs font-bold duo-green text-white">
+            💾 Apply & Save Settings
+          </button>
+          <button onclick="resetSettings()" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
+            ↺ Reset Defaults
+          </button>
+        </div>
+      </div>
+
+      <!-- 4. Discord Webhook & Two-Way Interactive Bot Control -->
+      <div class="bg-slate-900 border border-indigo-500/30 rounded-2xl p-6 shadow-lg space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-extrabold text-indigo-400 uppercase tracking-wider">4. Discord Webhook, Periodic Updates & Interactive Commands</h2>
+          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Rich Embeds + Two-Way Control</span>
+        </div>
+
+        <!-- Part A: Outgoing Discord Webhook, Log Verbosity & Periodic Progress Embeds -->
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="text-xs font-bold text-indigo-300 uppercase">A. Outgoing Discord Webhook, Rich Embeds & Periodic Progress Updates</div>
+          <p class="text-xs text-slate-300 leading-relaxed">
+            In Discord, go to <strong>Channel Settings → Integrations → Webhooks → New Webhook</strong>, copy the Webhook URL, and paste it below. All messages (start, stop, milestones, periodic updates, and batched logs) are sent as color-coded <strong>Discord Rich Embeds</strong>.
+          </p>
+
+          <label class="flex items-center gap-2.5 cursor-pointer text-sm text-indigo-300 font-semibold">
+            <input id="discord_webhook_enabled" type="checkbox" onchange="syncDiscordToggle(this.checked)" class="accent-indigo-500 w-4 h-4" />
+            <span>💬 Enable Outgoing Discord Webhook Rich Embeds</span>
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div class="sm:col-span-8">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Discord Channel Webhook URL</label>
+              <input id="discord_webhook_url" type="password" onchange="saveSettings()" placeholder="https://discord.com/api/webhooks/..."
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+            </div>
+            <div class="sm:col-span-4">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Discord Log Verbosity Level</label>
+              <select id="discord_log_level" onchange="syncDiscordLogLevel(this.value)"
+                class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm">
+                <option value="off">Off (Manual & Commands Only)</option>
+                <option value="errors">Errors & Warnings Only</option>
+                <option value="milestones">Milestones & Periodic Summaries</option>
+                <option value="normal">Normal (Rich Feed for Crawled Profiles)</option>
+                <option value="verbose">Verbose (All Logs + Cached Pass-Overs)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Periodic Progress Updates Box -->
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 space-y-3 mt-2">
+            <label class="flex items-center gap-2.5 cursor-pointer text-sm text-sky-300 font-semibold">
+              <input id="discord_periodic_enabled" type="checkbox" checked onchange="syncDiscordPeriodic(this.checked)" class="accent-sky-400 w-4 h-4" />
+              <span>⏱️ Send Periodic Crawl Progress Embeds While Crawling</span>
+            </label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-medium text-slate-400 mb-1">Time Interval (Every X Seconds, min 15s)</label>
+                <input id="discord_periodic_interval_sec" type="number" min="15" max="86400" onchange="saveSettings()"
+                  class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-400 mb-1">Profile Count Trigger (Every Y Profiles, 0 = Off)</label>
+                <input id="discord_periodic_profiles" type="number" min="0" max="100000" onchange="saveSettings()"
+                  class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button onclick="testDiscordWebhook()" class="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600/30 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40">
+              📨 Send Test Webhook to Discord
+            </button>
+            <button onclick="pushDiscordStatus()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">
+              📊 Push Live Status Embed Now
+            </button>
+            <button onclick="toggleDiscordSecrets()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
+              👁 Show / Hide URLs & Tokens
+            </button>
+          </div>
+        </div>
+
+        <!-- Part B: Two-Way Interactive Discord Commands -->
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="text-xs font-bold text-emerald-400 uppercase">B. Two-Way Interactive Commands in Discord (Zero Port-Forwarding Needed)</div>
+          <p class="text-xs text-slate-300 leading-relaxed">
+            Want to type commands like <code>!duo status</code>, <code>!duo start username</code>, <code>!duo depth 3</code>, <code>!duo periodic 60 20</code>, <code>!duo resume</code>, <code>!duo stop</code>, or <code>!duo user username</code> straight in your Discord channel? Add a Discord Bot Token with <em>Read Message History / Message Content Intent</em> and the Channel ID below:
+          </p>
+
+          <label class="flex items-center gap-2.5 cursor-pointer text-sm text-emerald-300 font-semibold">
+            <input id="discord_commands_enabled" type="checkbox" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
+            <span>🤖 Listen for Interactive Commands in Discord Channel</span>
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div class="sm:col-span-6">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Discord Bot Token</label>
+              <input id="discord_bot_token" type="password" onchange="saveSettings()" placeholder="Paste Discord Bot Token..."
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+            </div>
+            <div class="sm:col-span-4">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Discord Channel ID</label>
+              <input id="discord_channel_id" type="text" onchange="saveSettings()" placeholder="e.g. 123456789012345678"
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-mono" />
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Prefix</label>
+              <input id="discord_command_prefix" type="text" onchange="saveSettings()" placeholder="!duo"
+                class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-mono" />
+            </div>
+          </div>
+
+          <!-- Test Command Runner Directly from Web UI -->
+          <div class="pt-2">
+            <label class="block text-xs font-medium text-slate-400 mb-1">Test / Run a Discord Command Now (Also posts response to Discord):</label>
+            <div class="flex gap-2">
+              <input id="discord-test-cmd-input" type="text" value="!duo status"
+                onkeydown="if(event.key==='Enter') runDiscordCommandFromWeb()"
+                class="flex-1 px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono" />
+              <button onclick="runDiscordCommandFromWeb()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40">
+                ▶ Run Command & Post to Discord
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3 text-xs font-mono text-slate-300 space-y-1">
+            <div class="text-slate-400 font-sans font-bold mb-1">Interactive Discord Commands Cheat Sheet:</div>
+            <div><span class="text-emerald-400">!duo help</span> — List all interactive commands in Discord</div>
+            <div><span class="text-emerald-400">!duo status</span> — Post live crawl stats, depth queue & DB totals</div>
+            <div><span class="text-emerald-400">!duo start [username]</span> — Start a new crawl (optionally set starting user)</div>
+            <div><span class="text-emerald-400">!duo resume</span> / <span class="text-emerald-400">!duo stop</span> — Resume or pause/checkpoint a crawl</div>
+            <div><span class="text-emerald-400">!duo depth &lt;N|off&gt;</span> / <span class="text-emerald-400">!duo profiles &lt;N|off&gt;</span> — Expand depth or profile limit on the fly</div>
+            <div><span class="text-emerald-400">!duo periodic &lt;on|off|sec&gt; [profiles]</span> — Configure periodic progress update embeds</div>
+            <div><span class="text-emerald-400">!duo loglevel &lt;off|errors|milestones|normal|verbose&gt;</span> — Change Discord log level</div>
+            <div><span class="text-emerald-400">!duo user &lt;username&gt;</span> — Look up any Duolingo profile, courses & streak</div>
+            <div><span class="text-emerald-400">!duo gephi</span> / <span class="text-emerald-400">!duo backfill</span> — Push DB to PC Gephi or backfill streaks</div>
+          </div>
+          <p id="discord-status-note" class="text-xs italic text-indigo-300"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let logCursor = 0;
+    let logBuffer = [];
+    const MAX_BROWSER_LOG_LINES = 2500;
+    let initialSettingsLoaded = false;
+    let viewerHistory = [];
+    let viewerHistoryIdx = -1;
+    let currentViewerUser = "";
+    let pendingConfirmFn = null;
+
+    document.addEventListener("DOMContentLoaded", () => {
+      const pullInput = document.getElementById("gephi-pull-url");
+      if (pullInput) {
+        pullInput.value = `${window.location.origin}/api/gephi/stream`;
+      }
+
+      const term = document.getElementById("log-terminal");
+      if (term) {
+        term.addEventListener("wheel", () => {
+          setTimeout(() => {
+            const newestTop = document.getElementById("log-newest-top").checked;
+            const followBox = document.getElementById("log-auto-follow");
+            if (newestTop) {
+              followBox.checked = (term.scrollTop < 30);
+            } else {
+              const distFromBottom = term.scrollHeight - term.scrollTop - term.clientHeight;
+              followBox.checked = (distFromBottom < 40);
+            }
+          }, 60);
+        });
+      }
+    });
+
+    function renderLogBuffer() {
+      const term = document.getElementById("log-terminal");
+      const newestTop = document.getElementById("log-newest-top").checked;
+      const countBadge = document.getElementById("log-line-count");
+      if (countBadge) {
+        countBadge.textContent = `${logBuffer.length} lines`;
+      }
+      if (!logBuffer.length) {
+        term.textContent = "";
+        return;
+      }
+      if (newestTop) {
+        term.textContent = logBuffer.slice().reverse().join("\n");
+      } else {
+        term.textContent = logBuffer.join("\n");
+      }
+      scrollToLatestLog();
+    }
+
+    function scrollToLatestLog(forceEnableFollow = false) {
+      const term = document.getElementById("log-terminal");
+      const followBox = document.getElementById("log-auto-follow");
+      const newestTop = document.getElementById("log-newest-top").checked;
+      if (forceEnableFollow) {
+        followBox.checked = true;
+      }
+      if (!followBox.checked) return;
+      if (newestTop) {
+        term.scrollTop = 0;
+      } else {
+        term.scrollTop = term.scrollHeight;
+      }
+    }
+
+    function copyGephiPullUrl() {
+      const pullInput = document.getElementById("gephi-pull-url");
+      navigator.clipboard.writeText(pullInput.value);
+      showToast("Copied Home Server Gephi Stream URL!", "success");
+    }
+
+    async function detectMyPcIp() {
+      try {
+        const res = await fetch("/api/client-ip");
+        const data = await res.json();
+        if (data.ip) {
+          document.getElementById("gephi_host").value = data.ip;
+          await saveSettings(false);
+          showToast(`Detected your PC's IP: ${data.ip}`, "success");
+        }
+      } catch (e) {
+        showToast("Could not detect client IP.", "error");
+      }
+    }
+
+    function showToast(msg, type = "info") {
+      const container = document.getElementById("toast-container");
+      const el = document.createElement("div");
+      const colors = {
+        info: "bg-slate-800 border-sky-500 text-sky-200",
+        success: "bg-slate-800 border-emerald-500 text-emerald-200",
+        error: "bg-slate-900 border-red-500 text-red-300"
+      };
+      el.className = `px-4 py-3 rounded-xl border-l-4 shadow-xl text-xs font-semibold transition ${colors[type] || colors.info}`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => el.remove(), 4000);
+    }
+
+    function openConfirmModal(title, body, onConfirm) {
+      document.getElementById("modal-title").textContent = title;
+      document.getElementById("modal-body").textContent = body;
+      pendingConfirmFn = onConfirm;
+      document.getElementById("confirm-modal").classList.remove("hidden");
+    }
+
+    function closeConfirmModal() {
+      document.getElementById("confirm-modal").classList.add("hidden");
+      pendingConfirmFn = null;
+    }
+
+    document.getElementById("modal-confirm-btn").addEventListener("click", () => {
+      const fn = pendingConfirmFn;
+      closeConfirmModal();
+      if (fn) fn();
+    });
+
+    function switchTab(tab) {
+      ["scraper", "viewer", "settings"].forEach(t => {
+        document.getElementById(`page-${t}`).classList.toggle("hidden", t !== tab);
+        const btn = document.getElementById(`tab-btn-${t}`);
+        if (t === tab) {
+          btn.className = "px-4 py-2 rounded-lg text-sm font-bold transition bg-emerald-500 text-white shadow";
+        } else {
+          btn.className = "px-4 py-2 rounded-lg text-sm font-bold transition text-slate-300 hover:text-white";
+        }
+      });
+    }
+
+    function switchViewerSubtab(sub) {
+      ["overview", "courses", "raw"].forEach(s => {
+        document.getElementById(`subtab-${s}`).classList.toggle("hidden", s !== sub);
+        const btn = document.getElementById(`subtab-btn-${s}`);
+        btn.className = s === sub
+          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white"
+          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
+      });
+    }
+
+    function switchFriendsTab(kind) {
+      ["following", "followers"].forEach(k => {
+        document.getElementById(`ftab-${k}`).classList.toggle("hidden", k !== kind);
+        const btn = document.getElementById(`ftab-btn-${k}`);
+        btn.className = k === kind
+          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white"
+          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
+      });
+    }
+
+    function toggleJwtVisibility() {
+      const input = document.getElementById("jwt_token");
+      input.type = input.type === "password" ? "text" : "password";
+    }
+
+    function syncOrderMode(val) {
+      document.getElementById("crawl_order_mode").value = val;
+      document.getElementById("settings_crawl_order_mode").value = val;
+      saveSettings();
+    }
+
+    function syncGephiToggle(checked) {
+      document.getElementById("gephi_streaming_enabled").checked = checked;
+      document.getElementById("settings_gephi_enabled").checked = checked;
+      saveSettings();
+    }
+
+    function syncSkipScanned(checked) {
+      document.getElementById("skip_scanned_profiles").checked = checked;
+      document.getElementById("settings_skip_scanned_profiles").checked = checked;
+      saveSettings();
+    }
+
+    function syncDiscordToggle(checked) {
+      document.getElementById("discord_webhook_enabled").checked = checked;
+      document.getElementById("scraper_discord_enabled").checked = checked;
+      saveSettings();
+    }
+
+    function syncDiscordLogLevel(level) {
+      document.getElementById("discord_log_level").value = level;
+      document.getElementById("scraper_discord_log_level").value = level;
+      saveSettings();
+    }
+
+    function syncDiscordPeriodic(checked) {
+      document.getElementById("discord_periodic_enabled").checked = checked;
+      document.getElementById("scraper_discord_periodic").checked = checked;
+      saveSettings();
+    }
+
+    function toggleDiscordSecrets() {
+      ["discord_webhook_url", "discord_bot_token"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.type = el.type === "password" ? "text" : "password";
+      });
+    }
+
+    async function testDiscordWebhook() {
+      await saveSettings(false);
+      const res = await fetch("/api/discord/test", { method: "POST" });
+      const data = await res.json();
+      document.getElementById("discord-status-note").textContent = data.message;
+      showToast(data.message, data.ok ? "success" : "error");
+    }
+
+    async function pushDiscordStatus() {
+      await saveSettings(false);
+      const res = await fetch("/api/discord/status", { method: "POST" });
+      const data = await res.json();
+      document.getElementById("discord-status-note").textContent = data.message;
+      showToast(data.message, data.ok ? "success" : "error");
+    }
+
+    async function runDiscordCommandFromWeb() {
+      await saveSettings(false);
+      const cmd = document.getElementById("discord-test-cmd-input").value.trim();
+      if (!cmd) return;
+      const res = await fetch("/api/discord/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: cmd, author: "WebUI" })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        document.getElementById("discord-status-note").textContent = `${data.title}: ${data.description || ""}`;
+        showToast(`Executed: ${cmd}`, "success");
+      } else {
+        showToast(data.message || "Command failed", "error");
+      }
+    }
+
+    function updateStopRuleUI() {
+      const isInf = document.getElementById("infinite_crawl").checked;
+      const useD = document.getElementById("use_depth_limit").checked;
+      const useP = document.getElementById("use_profiles_limit").checked;
+      const maxD = document.getElementById("max_depth").value;
+      const maxP = document.getElementById("max_profiles").value;
+
+      document.getElementById("use_depth_limit").disabled = isInf;
+      document.getElementById("max_depth").disabled = isInf || !useD;
+      document.getElementById("use_profiles_limit").disabled = isInf;
+      document.getElementById("max_profiles").disabled = isInf || !useP;
+
+      let text = "";
+      if (isInf) {
+        text = "Active Rule: Infinite Crawl — runs continuously until 'Stop Crawl' is clicked.";
+      } else if (useD && useP) {
+        text = `Active Rule: Stop at Depth ${maxD} OR ${maxP} Profiles (whichever comes first).`;
+      } else if (useD) {
+        text = `Active Rule: Stop by Depth ONLY (Max Depth = ${maxD} hops).`;
+      } else if (useP) {
+        text = `Active Rule: Stop by Profiles ONLY (Max Profiles = ${maxP}).`;
+      } else {
+        text = "Active Rule: Both limits unchecked — acts as Infinite Crawl until stopped.";
+      }
+      document.getElementById("active-stop-rule-text").textContent = text;
+    }
+
+    function applySettingsToForm(cfg) {
+      document.getElementById("start_username").value = cfg.start_username || "DuoOwl";
+      const radios = document.getElementsByName("crawl_direction");
+      radios.forEach(r => { r.checked = (r.value === (cfg.crawl_direction || "both")); });
+      document.getElementById("crawl_order_mode").value = cfg.crawl_order_mode || "lowest_depth_first";
+      document.getElementById("settings_crawl_order_mode").value = cfg.crawl_order_mode || "lowest_depth_first";
+      document.getElementById("use_depth_limit").checked = !!cfg.use_depth_limit;
+      document.getElementById("max_depth").value = cfg.max_depth ?? 2;
+      document.getElementById("use_profiles_limit").checked = !!cfg.use_profiles_limit;
+      document.getElementById("max_profiles").value = cfg.max_profiles ?? 15;
+      document.getElementById("infinite_crawl").checked = !!cfg.infinite_crawl;
+      const skipScanned = cfg.skip_scanned_profiles !== undefined ? !!cfg.skip_scanned_profiles : true;
+      document.getElementById("skip_scanned_profiles").checked = skipScanned;
+      document.getElementById("settings_skip_scanned_profiles").checked = skipScanned;
+      document.getElementById("use_simulation").checked = !!cfg.use_simulation;
+      document.getElementById("jwt_token").value = cfg.jwt_token || "";
+      document.getElementById("request_delay_sec").value = cfg.request_delay_sec ?? 0.2;
+      document.getElementById("db_filename").value = cfg.db_filename || "duolingo_network.db";
+      document.getElementById("gephi_streaming_enabled").checked = !!cfg.gephi_streaming_enabled;
+      document.getElementById("settings_gephi_enabled").checked = !!cfg.gephi_streaming_enabled;
+      document.getElementById("gephi_host").value = cfg.gephi_host || "192.168.1.100";
+      document.getElementById("gephi_port").value = cfg.gephi_port ?? 8080;
+      document.getElementById("gephi_workspace").value = cfg.gephi_workspace || "workspace1";
+      const discEnabled = !!cfg.discord_webhook_enabled;
+      document.getElementById("discord_webhook_enabled").checked = discEnabled;
+      document.getElementById("scraper_discord_enabled").checked = discEnabled;
+      document.getElementById("discord_webhook_url").value = cfg.discord_webhook_url || "";
+      const discLvl = cfg.discord_log_level || "milestones";
+      document.getElementById("discord_log_level").value = discLvl;
+      document.getElementById("scraper_discord_log_level").value = discLvl;
+      const discPeriodic = cfg.discord_periodic_enabled !== undefined ? !!cfg.discord_periodic_enabled : true;
+      document.getElementById("discord_periodic_enabled").checked = discPeriodic;
+      document.getElementById("scraper_discord_periodic").checked = discPeriodic;
+      document.getElementById("discord_periodic_interval_sec").value = cfg.discord_periodic_interval_sec ?? 120;
+      document.getElementById("discord_periodic_profiles").value = cfg.discord_periodic_profiles ?? 25;
+      document.getElementById("discord_commands_enabled").checked = !!cfg.discord_commands_enabled;
+      document.getElementById("discord_bot_token").value = cfg.discord_bot_token || "";
+      document.getElementById("discord_channel_id").value = cfg.discord_channel_id || "";
+      document.getElementById("discord_command_prefix").value = cfg.discord_command_prefix || "!duo";
+      if (!document.getElementById("viewer-search-input").value) {
+        document.getElementById("viewer-search-input").value = cfg.start_username || "DuoOwl";
+      }
+      updateStopRuleUI();
+    }
+
+    function gatherSettingsFromForm() {
+      let direction = "both";
+      document.getElementsByName("crawl_direction").forEach(r => { if (r.checked) direction = r.value; });
+      return {
+        start_username: document.getElementById("start_username").value.trim() || "DuoOwl",
+        crawl_direction: direction,
+        crawl_order_mode: document.getElementById("crawl_order_mode").value,
+        use_depth_limit: document.getElementById("use_depth_limit").checked,
+        max_depth: parseInt(document.getElementById("max_depth").value || "2", 10),
+        use_profiles_limit: document.getElementById("use_profiles_limit").checked,
+        max_profiles: parseInt(document.getElementById("max_profiles").value || "15", 10),
+        infinite_crawl: document.getElementById("infinite_crawl").checked,
+        skip_scanned_profiles: document.getElementById("skip_scanned_profiles").checked,
+        use_simulation: document.getElementById("use_simulation").checked,
+        jwt_token: document.getElementById("jwt_token").value,
+        request_delay_sec: parseFloat(document.getElementById("request_delay_sec").value || "0.2"),
+        db_filename: document.getElementById("db_filename").value.trim() || "duolingo_network.db",
+        gephi_streaming_enabled: document.getElementById("gephi_streaming_enabled").checked,
+        gephi_host: document.getElementById("gephi_host").value.trim() || "192.168.1.100",
+        gephi_port: parseInt(document.getElementById("gephi_port").value || "8080", 10),
+        gephi_workspace: document.getElementById("gephi_workspace").value.trim() || "workspace1",
+        discord_webhook_enabled: document.getElementById("discord_webhook_enabled").checked,
+        discord_webhook_url: document.getElementById("discord_webhook_url").value.trim(),
+        discord_log_level: document.getElementById("discord_log_level").value,
+        discord_periodic_enabled: document.getElementById("discord_periodic_enabled").checked,
+        discord_periodic_interval_sec: parseInt(document.getElementById("discord_periodic_interval_sec").value || "120", 10),
+        discord_periodic_profiles: parseInt(document.getElementById("discord_periodic_profiles").value || "25", 10),
+        discord_commands_enabled: document.getElementById("discord_commands_enabled").checked,
+        discord_bot_token: document.getElementById("discord_bot_token").value.trim(),
+        discord_channel_id: document.getElementById("discord_channel_id").value.trim(),
+        discord_command_prefix: document.getElementById("discord_command_prefix").value.trim() || "!duo"
+      };
+    }
+
+    async function saveSettings(notify = false) {
+      const payload = gatherSettingsFromForm();
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (notify && res.ok) {
+        showToast("Settings saved!", "success");
+      }
+    }
+
+    async function resetSettings() {
+      const res = await fetch("/api/settings/reset", { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        applySettingsToForm(data.settings);
+        showToast("Reset all settings to defaults.", "info");
+      }
+    }
+
+    async function startCrawl() {
+      await saveSettings(false);
+      document.getElementById("log-auto-follow").checked = true;
+      const res = await fetch("/api/crawl/start", { method: "POST" });
+      const data = await res.json();
+      if (!data.ok) showToast(data.message, "error");
+    }
+
+    async function resumeCrawl() {
+      await saveSettings(false);
+      document.getElementById("log-auto-follow").checked = true;
+      const res = await fetch("/api/crawl/resume", { method: "POST" });
+      const data = await res.json();
+      if (!data.ok) showToast(data.message, "error");
+    }
+
+    async function stopCrawl() {
+      await fetch("/api/crawl/stop", { method: "POST" });
+      showToast("Stopping crawl and saving checkpoint...", "info");
+    }
+
+    async function backfillStreaks() {
+      await saveSettings(false);
+      document.getElementById("log-auto-follow").checked = true;
+      const res = await fetch("/api/crawl/backfill", { method: "POST" });
+      const data = await res.json();
+      showToast(data.message, data.ok ? "success" : "info");
+    }
+
+    function confirmClearDb() {
+      openConfirmModal(
+        "Clear Entire SQLite Database?",
+        "This will permanently delete all discovered users, follow relationships, and saved crawl checkpoints.",
+        async () => {
+          const res = await fetch("/api/db/clear", { method: "POST" });
+          const data = await res.json();
+          showToast(data.message, data.ok ? "success" : "error");
+        }
+      );
+    }
+
+    async function clearLogs() {
+      await fetch("/api/logs/clear", { method: "POST" });
+      logBuffer = [];
+      logCursor = 0;
+      renderLogBuffer();
+    }
+
+    async function testGephi() {
+      await saveSettings(false);
+      const res = await fetch("/api/gephi/test", { method: "POST" });
+      const data = await res.json();
+      document.getElementById("gephi-status-note").textContent = data.message;
+      showToast(data.message, data.ok ? "success" : "error");
+    }
+
+    async function pushDbToGephi() {
+      await saveSettings(false);
+      const res = await fetch("/api/gephi/push", { method: "POST" });
+      const data = await res.json();
+      document.getElementById("gephi-status-note").textContent = data.message;
+      showToast(data.message, data.ok ? "success" : "error");
+    }
+
+    async function clearGephi() {
+      await saveSettings(false);
+      const res = await fetch("/api/gephi/clear", { method: "POST" });
+      const data = await res.json();
+      document.getElementById("gephi-status-note").textContent = data.message;
+      showToast(data.message, data.ok ? "success" : "error");
+    }
+
+    // ---------------------------------------------------------------
+    // USER PROFILE VIEWER LOGIC
+    // ---------------------------------------------------------------
+    function searchViewerProfile() {
+      const uname = document.getElementById("viewer-search-input").value.trim();
+      if (!uname) return;
+      loadViewerProfile(uname, true);
+    }
+
+    function viewerGoBack() {
+      if (viewerHistoryIdx > 0) {
+        viewerHistoryIdx--;
+        loadViewerProfile(viewerHistory[viewerHistoryIdx], false);
+      }
+    }
+
+    function viewerGoForward() {
+      if (viewerHistoryIdx < viewerHistory.length - 1) {
+        viewerHistoryIdx++;
+        loadViewerProfile(viewerHistory[viewerHistoryIdx], false);
+      }
+    }
+
+    function updateViewerHistoryButtons() {
+      document.getElementById("btn-exp-back").disabled = !(viewerHistoryIdx > 0);
+      document.getElementById("btn-exp-forward").disabled = !(viewerHistoryIdx >= 0 && viewerHistoryIdx < viewerHistory.length - 1);
+    }
+
+    function useViewerUserForCrawl() {
+      const target = currentViewerUser || document.getElementById("viewer-search-input").value.trim();
+      if (!target) return;
+      document.getElementById("start_username").value = target;
+      saveSettings();
+      switchTab("scraper");
+      showToast(`Set Scraper starting profile to '${target}'.`, "success");
+    }
+
+    async function loadViewerProfile(username, pushHistory = true) {
+      username = username.trim().replace(/^@/, "");
+      if (!username) return;
+      currentViewerUser = username;
+      document.getElementById("viewer-search-input").value = username;
+
+      if (pushHistory) {
+        if (viewerHistoryIdx < viewerHistory.length - 1) {
+          viewerHistory = viewerHistory.slice(0, viewerHistoryIdx + 1);
+        }
+        if (!viewerHistory.length || viewerHistory[viewerHistory.length - 1].toLowerCase() !== username.toLowerCase()) {
+          viewerHistory.push(username);
+          viewerHistoryIdx = viewerHistory.length - 1;
+        }
+      }
+      updateViewerHistoryButtons();
+
+      const statusEl = document.getElementById("viewer-status-text");
+      const searchBtn = document.getElementById("btn-viewer-search");
+      statusEl.textContent = `⏳ Loading '${username}' and their follow lists...`;
+      searchBtn.disabled = true;
+
+      try {
+        const res = await fetch(`/api/profile?username=${encodeURIComponent(username)}`);
+        const data = await res.json();
+        searchBtn.disabled = false;
+
+        if (!data.ok) {
+          statusEl.textContent = `❌ ${data.message}`;
+          showToast(data.message, "error");
+          return;
+        }
+
+        currentViewerUser = data.username;
+        document.getElementById("viewer-search-input").value = data.username;
+        statusEl.textContent = data.status_note;
+
+        document.getElementById("viewer-display-name").textContent = data.display_name;
+        document.getElementById("viewer-handle").textContent = `@${data.username}  •  User ID: ${data.user_id}`;
+        document.getElementById("badge-streak").textContent = `🔥 Streak: ${data.streak}`;
+        document.getElementById("badge-xp").textContent = `⚡ Total XP: ${data.total_xp_formatted}`;
+        document.getElementById("badge-lang").textContent = `🌍 Learning: ${data.learning_language}`;
+        document.getElementById("badge-plus").textContent = `👑 ${data.plus_status}`;
+
+        const imgEl = document.getElementById("viewer-avatar-img");
+        const fbEl = document.getElementById("viewer-avatar-fallback");
+        fbEl.textContent = data.username.slice(0, 2).toUpperCase();
+        if (data.avatar_url) {
+          imgEl.src = data.avatar_url;
+          imgEl.classList.remove("hidden");
+          fbEl.classList.add("hidden");
+        } else {
+          imgEl.classList.add("hidden");
+          fbEl.classList.remove("hidden");
+        }
+
+        document.getElementById("viewer-overview-pre").textContent = data.overview_text;
+
+        const coursesTbody = document.getElementById("viewer-courses-tbody");
+        coursesTbody.innerHTML = "";
+        document.getElementById("subtab-btn-courses").textContent = `Courses (${data.courses.length})`;
+        data.courses.forEach(c => {
+          const tr = document.createElement("tr");
+          tr.className = "hover:bg-slate-800/50";
+          tr.innerHTML = `
+            <td class="py-2 px-3 font-semibold text-white">${escapeHtml(c.title)}</td>
+            <td class="py-2 px-3 text-slate-300">${escapeHtml(c.lang_pair)}</td>
+            <td class="py-2 px-3 text-right text-emerald-400 font-bold">${escapeHtml(c.xp_fmt)}</td>
+            <td class="py-2 px-3 text-right text-amber-400">${escapeHtml(String(c.crowns))}</td>
+            <td class="py-2 px-3 text-slate-400 font-mono">${escapeHtml(c.id)}</td>
+          `;
+          coursesTbody.appendChild(tr);
+        });
+
+        const rawTbody = document.getElementById("viewer-raw-tbody");
+        rawTbody.innerHTML = "";
+        data.raw_entries.forEach(([k, v]) => {
+          const tr = document.createElement("tr");
+          tr.className = "hover:bg-slate-800/50";
+          tr.innerHTML = `
+            <td class="py-1.5 px-3 text-sky-400 font-semibold align-top">${escapeHtml(k)}</td>
+            <td class="py-1.5 px-3 text-slate-300 break-all">${escapeHtml(v)}</td>
+          `;
+          rawTbody.appendChild(tr);
+        });
+
+        document.getElementById("ftab-btn-following").textContent = `Following (${data.following.length})`;
+        document.getElementById("ftab-btn-followers").textContent = `Followers (${data.followers.length})`;
+        renderFriendsList("viewer-following-tbody", data.following);
+        renderFriendsList("viewer-followers-tbody", data.followers);
+
+      } catch (err) {
+        searchBtn.disabled = false;
+        statusEl.textContent = `⚠️ Error loading profile: ${err}`;
+      }
+    }
+
+    function renderFriendsList(tbodyId, list) {
+      const tbody = document.getElementById(tbodyId);
+      tbody.innerHTML = "";
+      list.forEach(item => {
+        const tr = document.createElement("tr");
+        tr.className = "hover:bg-slate-800 cursor-pointer transition";
+        tr.onclick = () => loadViewerProfile(item.username, true);
+        tr.innerHTML = `
+          <td class="py-2.5 px-3 font-bold text-sky-400">@${escapeHtml(item.username)}</td>
+          <td class="py-2.5 px-3 text-slate-200">${escapeHtml(item.display_name)}</td>
+          <td class="py-2.5 px-3 text-right font-semibold text-emerald-400">${escapeHtml(item.xp_fmt)}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    // ---------------------------------------------------------------
+    // LIVE POLLING LOOP (Telemetry, Buttons, Activity Log)
+    // ---------------------------------------------------------------
+    async function pollStatus() {
+      try {
+        const res = await fetch(`/api/status?since=${logCursor}`);
+        if (!res.ok) return;
+        const data = await res.json();
+
+        if (!initialSettingsLoaded && data.settings) {
+          applySettingsToForm(data.settings);
+          initialSettingsLoaded = true;
+        }
+
+        document.getElementById("stat-crawled").textContent = data.stats.crawled_this_run;
+        document.getElementById("stat-depth").textContent = data.stats.current_depth;
+        document.getElementById("stat-depth-queue-label").textContent = `Depth ${data.stats.current_depth} Queue`;
+        document.getElementById("stat-depth-queue").textContent = data.stats.queue_current_depth ?? 0;
+        document.getElementById("stat-queue").textContent = data.stats.queue_size;
+        document.getElementById("stat-db-users").textContent = data.stats.db_users;
+        document.getElementById("stat-db-edges").textContent = data.stats.db_edges;
+
+        const isCrawling = data.is_crawling;
+        document.getElementById("btn-start-crawl").disabled = isCrawling;
+        document.getElementById("btn-stop-crawl").disabled = !isCrawling;
+
+        const resumeBtn = document.getElementById("btn-resume-crawl");
+        if (!isCrawling && data.checkpoint && data.checkpoint.exists) {
+          resumeBtn.disabled = false;
+          resumeBtn.textContent = `⏯ Resume Crawl (${data.checkpoint.visited_count} done, ${data.checkpoint.queue_count} in queue)`;
+        } else {
+          resumeBtn.disabled = true;
+          if (!data.checkpoint || !data.checkpoint.exists) {
+            resumeBtn.textContent = "⏯ Resume Crawl (No saved queue)";
+          }
+        }
+
+        const pill = document.getElementById("crawl-status-pill");
+        const dot = document.getElementById("crawl-status-dot");
+        const txt = document.getElementById("crawl-status-text");
+        if (isCrawling) {
+          pill.className = "flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+          dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping";
+          txt.textContent = "Crawling Active";
+        } else {
+          pill.className = "flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold bg-slate-800 text-slate-400 border border-slate-700";
+          dot.className = "w-2.5 h-2.5 rounded-full bg-slate-500";
+          txt.textContent = "Idle";
+        }
+
+        if (data.logs && data.logs.length > 0) {
+          for (const line of data.logs) {
+            logBuffer.push(line);
+          }
+          if (logBuffer.length > MAX_BROWSER_LOG_LINES) {
+            logBuffer = logBuffer.slice(-MAX_BROWSER_LOG_LINES);
+          }
+          logCursor = data.next_cursor;
+          renderLogBuffer();
+        }
+      } catch (_e) {}
+    }
+
+    setInterval(pollStatus, 750);
+    pollStatus();
+  </script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+services:
+  duo-crawler:
+    build: .
+    container_name: duo-crawler
+    restart: unless-stopped
+    ports:
+      # Exposes the Web UI and Gephi Pull Stream on your Home Server's port 8000
+      - "8000:8000"
+    volumes:
+      # Persists your SQLite database, crawl checkpoints, and settings on the Home Server
+      - ./data:/data
+    environment:
+      - DUO_DATA_DIR=/data
+      - DUO_HOST=0.0.0.0
+      - DUO_PORT=8000
