@@ -43,7 +43,7 @@
         👤 User Profile Viewer
       </button>
       <button onclick="switchTab('settings')" id="tab-btn-settings" class="px-4 py-2 rounded-lg text-sm font-bold transition text-slate-300 hover:text-white">
-        ⚙️ Settings & Gephi Sync
+        ⚙️ Settings
       </button>
     </nav>
 
@@ -75,371 +75,7 @@
   <main class="flex-1 p-6 max-w-[1600px] w-full mx-auto">
 
     <!-- =============================================================== -->
-    <!-- TAB 1: SCRAPER PAGE                                             -->
-    <!-- =============================================================== -->
-    <section id="page-scraper" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <!-- Left Controls Column -->
-      <div class="lg:col-span-5 xl:col-span-4 flex flex-col gap-4">
-
-        <!-- 1. Starting Profile -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-3">1. Starting Profile</h2>
-          <label class="block text-xs font-medium text-slate-400 mb-1">Starting Duolingo Username</label>
-          <input id="start_username" type="text" onchange="saveSettings()" placeholder="e.g. DuoOwl"
-            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-500" />
-        </div>
-
-        <!-- 2. Crawl Direction & Order Mode -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-3">2. Crawl Direction & Order Mode</h2>
-          <div class="space-y-2 text-sm">
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input type="radio" name="crawl_direction" value="both" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
-              <span>Crawl Both (Followers & Following)</span>
-            </label>
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input type="radio" name="crawl_direction" value="followers" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
-              <span>Crawl Followers Only (Who follows them)</span>
-            </label>
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input type="radio" name="crawl_direction" value="following" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
-              <span>Crawl Following Only (Who they follow)</span>
-            </label>
-          </div>
-
-          <hr class="border-slate-800 my-3.5" />
-
-          <label class="block text-xs font-medium text-slate-400 mb-1">Traversal Order Mode</label>
-          <select id="crawl_order_mode" onchange="syncOrderMode(this.value)"
-            class="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:border-emerald-500">
-            <option value="lowest_depth_first">Lowest Depth First (Finish lower depth before moving higher - BFS)</option>
-            <option value="deepest_first">Deepest First (Follow chains deep before backtracking - DFS)</option>
-            <option value="fifo">Standard FIFO Queue (First-In, First-Out discovery order)</option>
-            <option value="random">Random Walk (Pick random profiles from queue)</option>
-          </select>
-        </div>
-
-        <!-- 3. Stop Conditions -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-3">3. Crawl Stop Conditions</h2>
-          <div class="space-y-3 text-sm">
-            <div class="flex items-center justify-between gap-2">
-              <label class="flex items-center gap-2.5 cursor-pointer">
-                <input id="use_depth_limit" type="checkbox" onchange="updateStopRuleUI(); saveSettings();" class="accent-emerald-500 w-4 h-4" />
-                <span>Stop at Max Depth (hops)</span>
-              </label>
-              <input id="max_depth" type="number" min="1" max="999" onchange="updateStopRuleUI(); saveSettings();"
-                class="w-20 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm text-right" />
-            </div>
-
-            <div class="flex items-center justify-between gap-2">
-              <label class="flex items-center gap-2.5 cursor-pointer">
-                <input id="use_profiles_limit" type="checkbox" onchange="updateStopRuleUI(); saveSettings();" class="accent-emerald-500 w-4 h-4" />
-                <span>Stop at Max Profiles Crawled</span>
-              </label>
-              <input id="max_profiles" type="number" min="1" max="999999" onchange="updateStopRuleUI(); saveSettings();"
-                class="w-24 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm text-right" />
-            </div>
-
-            <hr class="border-slate-800" />
-
-            <label class="flex items-center gap-2.5 cursor-pointer font-semibold text-sky-400">
-              <input id="infinite_crawl" type="checkbox" onchange="updateStopRuleUI(); saveSettings();" class="accent-sky-400 w-4 h-4" />
-              <span>♾️ Infinite Crawl (Ignore limits & run until stopped)</span>
-            </label>
-
-            <label class="flex items-center gap-2.5 cursor-pointer font-semibold text-emerald-400 pt-1">
-              <input id="skip_scanned_profiles" type="checkbox" checked onchange="syncSkipScanned(this.checked)" class="accent-emerald-500 w-4 h-4" />
-              <span>⏭️ Pass Over Already-Scanned Accounts (Fast Depth Expansion)</span>
-            </label>
-
-            <p id="active-stop-rule-text" class="text-xs italic text-sky-400 bg-sky-950/40 border border-sky-800/50 rounded-xl p-2.5"></p>
-          </div>
-        </div>
-
-        <!-- 4. Gephi Sync (Home Server -> Your PC) -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg">
-          <h2 class="text-sm font-bold uppercase tracking-wider text-emerald-400 mb-2">4. View in Gephi & Discord Sync</h2>
-          <p class="text-xs text-slate-400 mb-3">
-            Your home server crawls independently. When you open Gephi on your PC, download a <strong>.GEXF snapshot</strong>, connect Gephi to this server's Pull URL, or push to your PC's IP.
-          </p>
-          <label class="flex items-center gap-2.5 cursor-pointer text-sm mb-3">
-            <input id="gephi_streaming_enabled" type="checkbox" onchange="syncGephiToggle(this.checked)" class="accent-emerald-500 w-4 h-4" />
-            <span>🔴 Live Push to PC's Gephi While Crawling</span>
-          </label>
-          <div class="grid grid-cols-2 gap-2">
-            <button onclick="pushDbToGephi()" class="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition">
-              📤 Push DB to PC Gephi
-            </button>
-            <button onclick="backfillStreaks()" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition">
-              ⚡ Backfill Missing Streaks
-            </button>
-          </div>
-          <div class="mt-3 pt-3 border-t border-slate-800 space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <label class="flex items-center gap-2 cursor-pointer text-xs text-indigo-300 font-semibold">
-                <input id="scraper_discord_enabled" type="checkbox" onchange="syncDiscordToggle(this.checked)" class="accent-indigo-500 w-4 h-4" />
-                <span>💬 Stream Rich Embeds to Discord</span>
-              </label>
-              <select id="scraper_discord_log_level" onchange="syncDiscordLogLevel(this.value)"
-                class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white">
-                <option value="off">Off</option>
-                <option value="errors">Errors Only</option>
-                <option value="milestones">Milestones</option>
-                <option value="normal">Normal (Rich Feed)</option>
-                <option value="verbose">Verbose (All)</option>
-              </select>
-            </div>
-            <label class="flex items-center gap-2 cursor-pointer text-xs text-sky-300">
-              <input id="scraper_discord_periodic" type="checkbox" checked onchange="syncDiscordPeriodic(this.checked)" class="accent-sky-400 w-3.5 h-3.5" />
-              <span>⏱️ Send Periodic Progress Embeds While Crawling</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- 5. Action Buttons & Exports -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-2.5">
-          <button id="btn-start-crawl" onclick="startCrawl()" class="w-full py-3 rounded-xl font-bold text-sm text-white duo-green shadow-lg transition cursor-pointer">
-            ▶ Start New Crawl
-          </button>
-          <button id="btn-resume-crawl" onclick="resumeCrawl()" disabled class="w-full py-3 rounded-xl font-bold text-sm text-white duo-blue shadow-lg transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
-            ⏯ Resume Crawl (No saved queue)
-          </button>
-          <button id="btn-stop-crawl" onclick="stopCrawl()" disabled class="w-full py-3 rounded-xl font-bold text-sm text-white duo-red shadow-lg transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer">
-            ⏹ Stop Crawl
-          </button>
-
-          <div class="pt-2 grid grid-cols-2 sm:grid-cols-3 gap-2">
-            <a href="/api/export/csv" class="text-center px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
-              💾 Export CSV
-            </a>
-            <a href="/api/export/gexf" class="text-center px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
-              🌐 Download .GEXF
-            </a>
-            <a href="/api/export/graphml" class="text-center px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">
-              🌐 .GraphML
-            </a>
-            <a href="/api/export/html" class="col-span-2 text-center px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-purple-300 border border-slate-700">
-              🕸️ Download Interactive HTML Map
-            </a>
-            <button onclick="confirmClearDb()" class="px-3 py-2 rounded-xl text-xs font-bold bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-800/50">
-              🗑 Clear DB
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Right Telemetry & Activity Log Column -->
-      <div class="lg:col-span-7 xl:col-span-8 flex flex-col gap-4">
-        <!-- Live Telemetry Cards -->
-        <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <div class="text-xs text-slate-400 font-medium">Crawled This Run</div>
-            <div id="stat-crawled" class="text-2xl font-extrabold text-emerald-400 mt-1">0</div>
-          </div>
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <div class="text-xs text-slate-400 font-medium">Current Depth</div>
-            <div id="stat-depth" class="text-2xl font-extrabold text-sky-400 mt-1">0</div>
-          </div>
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <div id="stat-depth-queue-label" class="text-xs text-slate-400 font-medium">Current Depth Queue</div>
-            <div id="stat-depth-queue" class="text-2xl font-extrabold text-cyan-400 mt-1">0</div>
-          </div>
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <div class="text-xs text-slate-400 font-medium">Total Queue Size</div>
-            <div id="stat-queue" class="text-2xl font-extrabold text-amber-400 mt-1">0</div>
-          </div>
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <div class="text-xs text-slate-400 font-medium">Total DB Users</div>
-            <div id="stat-db-users" class="text-2xl font-extrabold text-white mt-1">0</div>
-          </div>
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <div class="text-xs text-slate-400 font-medium">Total DB Follows</div>
-            <div id="stat-db-edges" class="text-2xl font-extrabold text-purple-400 mt-1">0</div>
-          </div>
-        </div>
-
-        <!-- Fixed-Height Scrollable Activity Log Terminal -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col shadow-lg">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div class="flex items-center gap-2">
-              <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300">Crawler Activity Log</h2>
-              <span id="log-line-count" class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700">0 lines</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <!-- Auto-Follow Checkbox (Terminal Auto-Scroll) -->
-              <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer select-none">
-                <input id="log-auto-follow" type="checkbox" checked onchange="scrollToLatestLog()" class="accent-emerald-500 w-3.5 h-3.5" />
-                <span>📌 Follow Log</span>
-              </label>
-              <!-- Reverse Order Toggle (Newest on Top vs Terminal Bottom) -->
-              <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer select-none">
-                <input id="log-newest-top" type="checkbox" onchange="renderLogBuffer()" class="accent-sky-400 w-3.5 h-3.5" />
-                <span>⬆️ Newest on Top</span>
-              </label>
-              <button onclick="scrollToLatestLog(true)" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
-                🎯 Jump to Latest
-              </button>
-              <button onclick="clearLogs()" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-red-300 border border-slate-700">
-                Clear Log
-              </button>
-            </div>
-          </div>
-          <!-- Fixed height (h-[600px]) forces a real scrollable terminal window instead of stretching the page -->
-          <pre id="log-terminal" class="h-[600px] max-h-[600px] bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-300 overflow-y-auto whitespace-pre-wrap leading-relaxed select-text"></pre>
-        </div>
-      </div>
-    </section>
-
-    <!-- =============================================================== -->
-    <!-- TAB 2: USER PROFILE VIEWER PAGE                                 -->
-    <!-- =============================================================== -->
-    <section id="page-viewer" class="hidden space-y-6">
-      <!-- Top Search & History Bar -->
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-lg">
-        <div class="flex flex-wrap items-center gap-2">
-          <button id="btn-exp-back" onclick="viewerGoBack()" disabled class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40">
-            ⬅ Back
-          </button>
-          <button id="btn-exp-forward" onclick="viewerGoForward()" disabled class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40">
-            Forward ➡
-          </button>
-
-          <div class="flex items-center gap-2 ml-2">
-            <input id="viewer-search-input" type="text" placeholder="Enter Duolingo username..."
-              onkeydown="if(event.key==='Enter') searchViewerProfile()"
-              class="px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm w-60 focus:outline-none focus:border-emerald-500" />
-            <button id="btn-viewer-search" onclick="searchViewerProfile()" class="px-4 py-2 rounded-xl text-sm font-bold text-white duo-green shadow">
-              🔍 View Profile
-            </button>
-            <button onclick="useViewerUserForCrawl()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700">
-              🕷️ Use as Scraper Start Profile
-            </button>
-          </div>
-        </div>
-        <div id="viewer-status-text" class="text-xs italic text-slate-400">
-          Enter a username above or click any user in the Following / Followers lists.
-        </div>
-      </div>
-
-      <!-- Profile Viewer Split Grid -->
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <!-- Left 7 cols: Hero Card + Profile Sub-tabs -->
-        <div class="lg:col-span-7 flex flex-col gap-4">
-          <!-- Hero Card -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex items-center gap-5 shadow-lg">
-            <div class="relative w-20 h-20 rounded-full bg-slate-800 border-2 border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
-              <img id="viewer-avatar-img" src="" alt="Avatar" class="hidden w-full h-full object-cover"
-                onerror="this.classList.add('hidden'); document.getElementById('viewer-avatar-fallback').classList.remove('hidden');" />
-              <span id="viewer-avatar-fallback" class="text-2xl font-extrabold text-sky-400">?</span>
-            </div>
-            <div class="flex-1 min-w-0">
-              <h2 id="viewer-display-name" class="text-xl font-extrabold text-white truncate">Search for a Duolingo User</h2>
-              <p id="viewer-handle" class="text-sm text-slate-400">@username &bull; ID: --</p>
-              <div class="flex flex-wrap gap-2 mt-3">
-                <span id="badge-streak" class="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">🔥 Streak: --</span>
-                <span id="badge-xp" class="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">⚡ Total XP: --</span>
-                <span id="badge-lang" class="px-3 py-1 rounded-lg text-xs font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30">🌍 Learning: --</span>
-                <span id="badge-plus" class="px-3 py-1 rounded-lg text-xs font-bold bg-purple-500/15 text-purple-400 border border-purple-500/30">👑 Status: --</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Sub-tabs: Overview / Courses / Raw API JSON -->
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex-1 flex flex-col min-h-[440px] shadow-lg">
-            <div class="flex gap-2 border-b border-slate-800 pb-3 mb-4">
-              <button onclick="switchViewerSubtab('overview')" id="subtab-btn-overview" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white">
-                Profile Overview
-              </button>
-              <button onclick="switchViewerSubtab('courses')" id="subtab-btn-courses" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
-                Courses (0)
-              </button>
-              <button onclick="switchViewerSubtab('raw')" id="subtab-btn-raw" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
-                All Raw API Data
-              </button>
-            </div>
-
-            <!-- Subtab 1: Overview -->
-            <div id="subtab-overview" class="flex-1">
-              <pre id="viewer-overview-pre" class="bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-200 whitespace-pre-wrap leading-relaxed h-[360px] overflow-y-auto">Enter a Duolingo username above and click 'View Profile' to inspect their profile details, courses, and clickable Following/Followers lists.</pre>
-            </div>
-
-            <!-- Subtab 2: Courses -->
-            <div id="subtab-courses" class="hidden flex-1 overflow-y-auto max-h-[360px]">
-              <table class="w-full text-left text-xs">
-                <thead class="text-slate-400 border-b border-slate-800 uppercase">
-                  <tr>
-                    <th class="py-2 px-3">Course Title</th>
-                    <th class="py-2 px-3">Language Pair</th>
-                    <th class="py-2 px-3 text-right">XP</th>
-                    <th class="py-2 px-3 text-right">Crowns</th>
-                    <th class="py-2 px-3">Course ID</th>
-                  </tr>
-                </thead>
-                <tbody id="viewer-courses-tbody" class="divide-y divide-slate-800/60"></tbody>
-              </table>
-            </div>
-
-            <!-- Subtab 3: Raw API Data -->
-            <div id="subtab-raw" class="hidden flex-1 overflow-y-auto max-h-[360px]">
-              <table class="w-full text-left text-xs font-mono">
-                <thead class="text-slate-400 border-b border-slate-800 uppercase">
-                  <tr>
-                    <th class="py-2 px-3 w-48">API Field</th>
-                    <th class="py-2 px-3">Value</th>
-                  </tr>
-                </thead>
-                <tbody id="viewer-raw-tbody" class="divide-y divide-slate-800/60"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <!-- Right 5 cols: Clickable Following & Followers Lists -->
-        <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col min-h-[560px] shadow-lg">
-          <h3 class="text-base font-extrabold text-sky-400">👥 Friends & Connections</h3>
-          <p class="text-xs text-slate-400 mb-3">Click any user below to jump directly to their Duolingo profile:</p>
-
-          <div class="flex gap-2 border-b border-slate-800 pb-3 mb-3">
-            <button onclick="switchFriendsTab('following')" id="ftab-btn-following" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white">
-              Following (0)
-            </button>
-            <button onclick="switchFriendsTab('followers')" id="ftab-btn-followers" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
-              Followers (0)
-            </button>
-          </div>
-
-          <div id="ftab-following" class="flex-1 overflow-y-auto max-h-[450px]">
-            <table class="w-full text-left text-xs">
-              <thead class="text-slate-400 border-b border-slate-800 uppercase">
-                <tr>
-                  <th class="py-2 px-3">Username</th>
-                  <th class="py-2 px-3">Display Name</th>
-                  <th class="py-2 px-3 text-right">Total XP</th>
-                </tr>
-              </thead>
-              <tbody id="viewer-following-tbody" class="divide-y divide-slate-800/60"></tbody>
-            </table>
-          </div>
-
-          <div id="ftab-followers" class="hidden flex-1 overflow-y-auto max-h-[450px]">
-            <table class="w-full text-left text-xs">
-              <thead class="text-slate-400 border-b border-slate-800 uppercase">
-                <tr>
-                  <th class="py-2 px-3">Username</th>
-                  <th class="py-2 px-3">Display Name</th>
-                  <th class="py-2 px-3 text-right">Total XP</th>
-                </tr>
-              </thead>
-              <tbody id="viewer-followers-tbody" class="divide-y divide-slate-800/60"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- =============================================================== -->
-    <!-- TAB 3: SETTINGS & GEPHI SYNC PAGE                               -->
+    <!-- TAB 3: SETTINGS PAGE                                            -->
     <!-- =============================================================== -->
     <section id="page-settings" class="hidden max-w-4xl mx-auto space-y-6">
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-4">
@@ -465,7 +101,7 @@
           <span>⏭️ Pass Over Already-Scanned Accounts (Use cached SQLite connections instead of re-querying Duolingo API)</span>
         </label>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
           <div>
             <label class="block text-xs font-medium text-slate-400 mb-1">Crawl Traversal Order Mode</label>
             <select id="settings_crawl_order_mode" onchange="syncOrderMode(this.value)"
@@ -477,7 +113,12 @@
             </select>
           </div>
           <div>
-            <label class="block text-xs font-medium text-slate-400 mb-1">Delay Between Profile Requests (seconds)</label>
+            <label class="block text-xs font-medium text-slate-400 mb-1">⚡ Parallel Threads (1–16)</label>
+            <input id="settings_crawl_workers" type="number" min="1" max="16" value="4" onchange="syncCrawlWorkers(this.value)"
+              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1">Delay Between Batches (seconds)</label>
             <input id="request_delay_sec" type="number" step="0.05" min="0.05" max="10" onchange="saveSettings()"
               class="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
           </div>
@@ -701,6 +342,7 @@
             <div><span class="text-emerald-400">!duo start [username]</span> — Start a new crawl (optionally set starting user)</div>
             <div><span class="text-emerald-400">!duo resume</span> / <span class="text-emerald-400">!duo stop</span> — Resume or pause/checkpoint a crawl</div>
             <div><span class="text-emerald-400">!duo depth &lt;N|off&gt;</span> / <span class="text-emerald-400">!duo profiles &lt;N|off&gt;</span> — Expand depth or profile limit on the fly</div>
+            <div><span class="text-emerald-400">!duo threads &lt;1-16&gt;</span> — Change number of parallel crawler worker threads</div>
             <div><span class="text-emerald-400">!duo periodic &lt;on|off|sec&gt; [profiles]</span> — Configure periodic progress update embeds</div>
             <div><span class="text-emerald-400">!duo loglevel &lt;off|errors|milestones|normal|verbose&gt;</span> — Change Discord log level</div>
             <div><span class="text-emerald-400">!duo user &lt;username&gt;</span> — Look up any Duolingo profile, courses & streak</div>
@@ -886,6 +528,13 @@
       saveSettings();
     }
 
+    function syncCrawlWorkers(val) {
+      const clamped = Math.max(1, Math.min(16, parseInt(val || "4", 10)));
+      document.getElementById("crawl_workers").value = clamped;
+      document.getElementById("settings_crawl_workers").value = clamped;
+      saveSettings();
+    }
+
     function syncDiscordToggle(checked) {
       document.getElementById("discord_webhook_enabled").checked = checked;
       document.getElementById("scraper_discord_enabled").checked = checked;
@@ -986,6 +635,9 @@
       const skipScanned = cfg.skip_scanned_profiles !== undefined ? !!cfg.skip_scanned_profiles : true;
       document.getElementById("skip_scanned_profiles").checked = skipScanned;
       document.getElementById("settings_skip_scanned_profiles").checked = skipScanned;
+      const workers = cfg.crawl_workers ?? 4;
+      document.getElementById("crawl_workers").value = workers;
+      document.getElementById("settings_crawl_workers").value = workers;
       document.getElementById("use_simulation").checked = !!cfg.use_simulation;
       document.getElementById("jwt_token").value = cfg.jwt_token || "";
       document.getElementById("request_delay_sec").value = cfg.request_delay_sec ?? 0.2;
@@ -1030,6 +682,7 @@
         max_profiles: parseInt(document.getElementById("max_profiles").value || "15", 10),
         infinite_crawl: document.getElementById("infinite_crawl").checked,
         skip_scanned_profiles: document.getElementById("skip_scanned_profiles").checked,
+        crawl_workers: Math.max(1, Math.min(16, parseInt(document.getElementById("crawl_workers").value || "4", 10))),
         use_simulation: document.getElementById("use_simulation").checked,
         jwt_token: document.getElementById("jwt_token").value,
         request_delay_sec: parseFloat(document.getElementById("request_delay_sec").value || "0.2"),

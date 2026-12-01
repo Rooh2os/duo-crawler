@@ -17,6 +17,7 @@ import os
 import random
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -504,10 +505,15 @@ class CrawlerWebBackend:
             use_profiles = bool(cfg.get("use_profiles_limit", True))
             max_users = int(cfg.get("max_profiles", 15))
             skip_scanned = bool(cfg.get("skip_scanned_profiles", True))
+            crawl_workers = max(1, min(16, int(cfg.get("crawl_workers", 4) or 4)))
             use_sim = bool(cfg.get("use_simulation", False))
             jwt_token = (cfg.get("jwt_token") or "").strip()
 
-            client = DuolingoClient(jwt_token=jwt_token, use_simulation=use_sim)
+            client = DuolingoClient(
+                jwt_token=jwt_token,
+                use_simulation=use_sim,
+                pool_maxsize=max(32, crawl_workers * 6)
+            )
             depth_limit_active = (not infinite_crawl) and use_depth
             profiles_limit_active = (not infinite_crawl) and use_profiles
 
@@ -542,7 +548,8 @@ class CrawlerWebBackend:
             self.log(action_title)
             self.log(
                 f"Direction: {mode.upper()} | Max Depth: {depth_label} | "
-                f"Max New Profiles: {users_label} | Skip Already Scanned: {'ON' if skip_scanned else 'OFF'}"
+                f"Max New Profiles: {users_label} | Threads: {crawl_workers} | "
+                f"Skip Scanned: {'ON' if skip_scanned else 'OFF'}"
             )
             self.log(f"Order Mode: {order_label}")
             if self.gephi.enabled:
@@ -566,7 +573,7 @@ class CrawlerWebBackend:
                     fields=[
                         {"name": "🎯 Start Profile", "value": f"`@{start_username}`", "inline": True},
                         {"name": "🧭 Direction", "value": f"`{mode.upper()}`", "inline": True},
-                        {"name": "🔀 Traversal Order", "value": f"`{order_key}`", "inline": True},
+                        {"name": "⚡ Threads", "value": f"**{crawl_workers}** workers", "inline": True},
                         {"name": "📏 Max Depth Limit", "value": f"**{depth_label}**", "inline": True},
                         {"name": "👥 Max New Profiles", "value": f"**{users_label}**", "inline": True},
                         {"name": "⏭️ Skip Scanned", "value": f"`{'ON' if skip_scanned else 'OFF'}`", "inline": True}
@@ -581,11 +588,115 @@ class CrawlerWebBackend:
                     self.log(f"[i] Reached Max Profiles limit ({max_users}). Saving remaining queue for resume.")
                     break
 
-                current_order_mode = self.settings_mgr.settings.get("crawl_order_mode", "lowest_depth_first")
+                live_cfg = self.settings_mgr.settings
+                current_order_mode = live_cfg.get("crawl_order_mode", "lowest_depth_first")
+                skip_scanned = bool(live_cfg.get("skip_scanned_profiles", True))
+                crawl_workers = max(1, min(16, int(live_cfg.get("crawl_workers", 4) or 4)))
                 effective_max_depth = max_depth if depth_limit_active else None
 
-                popped = crawl_q.pop_next(order_mode=current_order_mode, max_depth=effective_max_depth)
-                if popped is None:
+                # Collect up to `crawl_workers` unvisited, non-cached profiles to fetch in parallel.
+                # Fast-path cached profiles are processed immediately in O(1) without consuming worker slots.
+                batch_to_fetch = []
+                batch_target_depth = None
+                reached_depth_limit = False
+
+                while len(batch_to_fetch) < crawl_workers and crawl_q and self.is_crawling:
+                    if profiles_limit_active and (crawled_count + len(batch_to_fetch)) >= max_users:
+                        break
+
+                    # In BFS (lowest_depth_first), keep each parallel batch within the same depth layer
+                    if (
+                        current_order_mode == "lowest_depth_first"
+                        and batch_target_depth is not None
+                        and crawl_q.count_at_depth(batch_target_depth) == 0
+                    ):
+                        break
+
+                    popped = crawl_q.pop_next(order_mode=current_order_mode, max_depth=effective_max_depth)
+                    if popped is None:
+                        if not batch_to_fetch:
+                            reached_depth_limit = True
+                        break
+
+                    current_user, depth = popped
+                    user_key = current_user.lower()
+                    if user_key in visited:
+                        self._recalc_queue_stats(crawl_q, active_depth=depth)
+                        continue
+
+                    if (
+                        current_order_mode == "lowest_depth_first"
+                        and last_inspected_depth is not None
+                        and depth > last_inspected_depth
+                    ):
+                        if batch_to_fetch:
+                            # Finish the in-flight batch from the previous depth before announcing depth completion
+                            crawl_q.push_front(current_user, depth)
+                            break
+
+                        new_depth_q_count = crawl_q.count_at_depth(depth) + 1
+                        self._save_checkpoint_to_db(start_username, crawl_q, visited)
+                        last_disk_ckpt_ts = time.time()
+                        self.log(
+                            f"[✔] Completed all queued profiles at Depth {last_inspected_depth}! "
+                            f"Advancing to Depth {depth} ({new_depth_q_count} profiles queued at Depth {depth})..."
+                        )
+                        if self.discord.webhook_enabled and self.discord.log_level not in ("off", "errors"):
+                            elapsed_str, rate_str = self._get_elapsed_and_rate_str()
+                            self.discord.enqueue_embed(
+                                title=f"🎯 Depth {last_inspected_depth} Completed! → Advancing to Depth {depth}",
+                                description=(
+                                    f"Finished inspecting all queued profiles at **Depth {last_inspected_depth}**.\n"
+                                    f"Now expanding outward to **Depth {depth}** (**{new_depth_q_count:,}** profiles in Depth {depth} queue)."
+                                ),
+                                color=0x58CC02,
+                                fields=[
+                                    {"name": "🔍 Crawled This Run", "value": f"**{self.crawled_this_run:,}**", "inline": True},
+                                    {"name": f"🎯 Depth {depth} Queue", "value": f"**{new_depth_q_count:,}**", "inline": True},
+                                    {"name": "📋 Total Queue", "value": f"**{len(crawl_q) + 1:,}**", "inline": True},
+                                    {"name": "⚡ Crawl Speed", "value": f"`{rate_str}` (`{elapsed_str}`)", "inline": True},
+                                    {
+                                        "name": "🗄️ Total Database Network",
+                                        "value": f"**{self.cached_db_users:,}** Users • **{self.cached_db_edges:,}** Follow Arrows",
+                                        "inline": False
+                                    }
+                                ]
+                            )
+                    last_inspected_depth = depth
+                    if batch_target_depth is None:
+                        batch_target_depth = depth
+
+                    visited.add(user_key)
+                    self._recalc_queue_stats(crawl_q, active_depth=depth)
+
+                    # Fast Path: Pass over already-scanned accounts using cached SQLite edges
+                    if skip_scanned:
+                        cached = self.db.get_cached_scanned_user(current_user)
+                        if cached:
+                            c_followers = cached["followers"] if mode in ("followers", "both") else []
+                            c_following = cached["following"] if mode in ("following", "both") else []
+                            for f_name in c_followers:
+                                crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
+                            for f_name in c_following:
+                                crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
+
+                            self.cached_skipped_this_run += 1
+                            self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
+                            self.log(
+                                f"[⏭️ Cached] Passed over '{cached['username']}' (Depth {depth}) — "
+                                f"loaded {len(c_followers)} followers & {len(c_following)} following from DB."
+                            )
+                            continue
+
+                    slot_num = crawled_count + len(batch_to_fetch) + 1
+                    count_progress = f"{slot_num}/{max_users}" if profiles_limit_active else f"{slot_num}/∞"
+                    self.log(
+                        f"[{count_progress}] Inspecting '{current_user}' "
+                        f"(Depth {depth} | {self.queue_current_depth} left in Depth {depth})..."
+                    )
+                    batch_to_fetch.append((current_user, depth, user_key))
+
+                if reached_depth_limit and not batch_to_fetch:
                     min_remaining_depth = crawl_q.min_depth()
                     self.log(
                         f"[i] Reached Max Depth limit ({max_depth}). "
@@ -594,207 +705,143 @@ class CrawlerWebBackend:
                     )
                     break
 
-                current_user, depth = popped
-                user_key = current_user.lower()
-
-                if user_key in visited:
-                    self._recalc_queue_stats(crawl_q, active_depth=depth)
+                if not batch_to_fetch:
                     continue
 
-                if (
-                    current_order_mode == "lowest_depth_first"
-                    and last_inspected_depth is not None
-                    and depth > last_inspected_depth
-                ):
-                    new_depth_q_count = crawl_q.count_at_depth(depth) + 1
-                    self._save_checkpoint_to_db(start_username, crawl_q, visited)
-                    last_disk_ckpt_ts = time.time()
-                    self.log(
-                        f"[✔] Completed all queued profiles at Depth {last_inspected_depth}! "
-                        f"Advancing to Depth {depth} ({new_depth_q_count} profiles queued at Depth {depth})..."
+                # Fetch the batch of profiles concurrently across `len(batch_to_fetch)` threads
+                def _fetch_one(item):
+                    u_name, u_depth, u_key = item
+                    info_res, fwers_res, fwing_res = client.fetch_profile_and_connections(
+                        u_name, mode=mode, log_fn=self.log
                     )
-                    if self.discord.webhook_enabled and self.discord.log_level not in ("off", "errors"):
-                        elapsed_str, rate_str = self._get_elapsed_and_rate_str()
-                        self.discord.enqueue_embed(
-                            title=f"🎯 Depth {last_inspected_depth} Completed! → Advancing to Depth {depth}",
-                            description=(
-                                f"Finished inspecting all queued profiles at **Depth {last_inspected_depth}**.\n"
-                                f"Now expanding outward to **Depth {depth}** (**{new_depth_q_count:,}** profiles in Depth {depth} queue)."
-                            ),
-                            color=0x58CC02,
-                            fields=[
-                                {"name": "🔍 Crawled This Run", "value": f"**{self.crawled_this_run:,}**", "inline": True},
-                                {"name": f"🎯 Depth {depth} Queue", "value": f"**{new_depth_q_count:,}**", "inline": True},
-                                {"name": "📋 Total Queue", "value": f"**{len(crawl_q) + 1:,}**", "inline": True},
-                                {"name": "⚡ Crawl Speed", "value": f"`{rate_str}` (`{elapsed_str}`)", "inline": True},
-                                {
-                                    "name": "🗄️ Total Database Network",
-                                    "value": f"**{self.cached_db_users:,}** Users • **{self.cached_db_edges:,}** Follow Arrows",
-                                    "inline": False
-                                }
-                            ]
+                    return u_name, u_depth, u_key, info_res, fwers_res, fwing_res
+
+                with ThreadPoolExecutor(max_workers=len(batch_to_fetch)) as pool:
+                    future_map = {pool.submit(_fetch_one, item): item for item in batch_to_fetch}
+                    for fut in as_completed(future_map):
+                        orig_user, orig_depth, orig_key = future_map[fut]
+                        try:
+                            _, depth, user_key, info, followers, following = fut.result()
+                        except Exception as e:
+                            self.log(f"  -> Error looking up '{orig_user}': {e}")
+                            visited.discard(orig_key)
+                            crawl_q.push_front(orig_user, orig_depth)
+                            self._save_checkpoint_to_db(start_username, crawl_q, visited)
+                            last_disk_ckpt_ts = time.time()
+                            self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=orig_depth)
+                            continue
+
+                        if not info:
+                            self.log(f"  -> Profile '{orig_user}' not found. Skipping.")
+                            self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
+                            continue
+
+                        crawled_count += 1
+                        self.crawled_this_run = crawled_count
+
+                        actual_username = info["username"]
+                        user_id = info["user_id"]
+                        streak = info["streak"]
+                        raw_data = info.get("raw_data", {})
+                        self.last_inspected_user = actual_username
+
+                        if not followers and not following and not client.use_simulation:
+                            if not client.has_jwt:
+                                self.log("  -> [!] No JWT token provided. Add your JWT token in Settings for live friend lists.")
+                            else:
+                                self.log(f"  -> 0 visible connections for '{actual_username}'.")
+
+                        active_followers = followers if mode in ("followers", "both") else []
+                        active_following = following if mode in ("following", "both") else []
+
+                        if mode in ("followers", "both"):
+                            self.log(f"  -> [{actual_username}] Found {len(active_followers)} followers (Streak: {streak}).")
+                            for f_item in active_followers:
+                                crawl_q.enqueue(f_item["username"], depth + 1, visited_set=visited)
+
+                        if mode in ("following", "both"):
+                            self.log(f"  -> [{actual_username}] Found {len(active_following)} following (Streak: {streak}).")
+                            for f_item in active_following:
+                                crawl_q.enqueue(f_item["username"], depth + 1, visited_set=visited)
+
+                        self.db.save_crawl_step_batch(
+                            center_user=actual_username,
+                            center_id=user_id,
+                            center_streak=streak,
+                            center_raw=raw_data,
+                            followers_list=active_followers,
+                            following_list=active_following
                         )
-                last_inspected_depth = depth
 
-                visited.add(user_key)
-                self._recalc_queue_stats(crawl_q, active_depth=depth)
-
-                # Fast Path: Pass over already-scanned accounts using cached SQLite edges
-                skip_scanned = bool(self.settings_mgr.settings.get("skip_scanned_profiles", True))
-                if skip_scanned:
-                    cached = self.db.get_cached_scanned_user(current_user)
-                    if cached:
-                        c_followers = cached["followers"] if mode in ("followers", "both") else []
-                        c_following = cached["following"] if mode in ("following", "both") else []
-                        for f_name in c_followers:
-                            crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
-                        for f_name in c_following:
-                            crawl_q.enqueue(f_name, depth + 1, visited_set=visited)
-
-                        self.cached_skipped_this_run += 1
+                        self.cached_db_users, self.cached_db_edges = self.db.get_counts()
                         self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
-                        self.log(
-                            f"[⏭️ Cached] Passed over '{cached['username']}' (Depth {depth}) — "
-                            f"loaded {len(c_followers)} followers & {len(c_following)} following from DB."
-                        )
-                        continue
 
-                crawled_count += 1
-                self.crawled_this_run = crawled_count
-                self.last_inspected_user = current_user
+                        # Check if Periodic Profile-Count Trigger is reached
+                        if (
+                            self.discord.webhook_enabled
+                            and self.discord.periodic_enabled
+                            and self.discord.periodic_profiles > 0
+                            and crawled_count % self.discord.periodic_profiles == 0
+                        ):
+                            self.discord.reset_periodic_timer()
+                            self.queue_periodic_discord_update(
+                                trigger_reason=f"Every {self.discord.periodic_profiles} Profiles"
+                            )
 
-                count_progress = f"{crawled_count}/{max_users}" if profiles_limit_active else f"{crawled_count}/∞"
-                self.log(
-                    f"[{count_progress}] Inspecting '{current_user}' "
-                    f"(Depth {depth} | {self.queue_current_depth} left in Depth {depth})..."
-                )
+                        if self.gephi.enabled:
+                            gephi_events = []
+                            node_role = "start" if actual_username.lower() == start_username.lower() else "inspected"
+                            center_ev = self.gephi.build_node_event(
+                                username=actual_username,
+                                display_name=raw_data.get("name") or actual_username,
+                                user_id=user_id,
+                                streak=streak,
+                                total_xp=raw_data.get("totalXp", 0),
+                                learning_language=raw_data.get("learningLanguage", "unknown"),
+                                role=node_role
+                            )
+                            if center_ev:
+                                gephi_events.append(center_ev)
 
-                try:
-                    info = client.get_user_info(current_user)
-                except Exception as e:
-                    self.log(f"  -> Error looking up '{current_user}': {e}")
-                    visited.discard(user_key)
-                    crawled_count -= 1
-                    self.crawled_this_run = crawled_count
-                    crawl_q.push_front(current_user, depth)
-                    self._save_checkpoint_to_db(start_username, crawl_q, visited)
-                    last_disk_ckpt_ts = time.time()
-                    self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
-                    continue
+                            for f_item in active_followers:
+                                f_name = f_item["username"]
+                                f_raw = f_item.get("raw_data") or {}
+                                f_ev = self.gephi.build_node_event(
+                                    username=f_name,
+                                    display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
+                                    user_id=f_item.get("user_id", ""),
+                                    streak=extract_best_streak(f_raw, 0),
+                                    total_xp=f_raw.get("totalXp", 0),
+                                    learning_language=f_raw.get("learningLanguage", "unknown"),
+                                    role="discovered"
+                                )
+                                if f_ev:
+                                    gephi_events.append(f_ev)
+                                gephi_events.extend(self.gephi.build_edge_events(f_name, actual_username))
 
-                if not info:
-                    self.log(f"  -> Profile '{current_user}' not found. Skipping.")
-                    self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
-                    continue
+                            for f_item in active_following:
+                                f_name = f_item["username"]
+                                f_raw = f_item.get("raw_data") or {}
+                                f_ev = self.gephi.build_node_event(
+                                    username=f_name,
+                                    display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
+                                    user_id=f_item.get("user_id", ""),
+                                    streak=extract_best_streak(f_raw, 0),
+                                    total_xp=f_raw.get("totalXp", 0),
+                                    learning_language=f_raw.get("learningLanguage", "unknown"),
+                                    role="discovered"
+                                )
+                                if f_ev:
+                                    gephi_events.append(f_ev)
+                                gephi_events.extend(self.gephi.build_edge_events(actual_username, f_name))
 
-                actual_username = info["username"]
-                user_id = info["user_id"]
-                streak = info["streak"]
-                raw_data = info.get("raw_data", {})
-                self.last_inspected_user = actual_username
-
-                followers, following = client.get_connections(
-                    actual_username, user_id, mode=mode, log_fn=self.log
-                )
-
-                if not followers and not following and not client.use_simulation:
-                    if not client.has_jwt:
-                        self.log("  -> [!] No JWT token provided. Add your JWT token in Settings for live friend lists.")
-                    else:
-                        self.log(f"  -> 0 visible connections for '{actual_username}'.")
-
-                active_followers = followers if mode in ("followers", "both") else []
-                active_following = following if mode in ("following", "both") else []
-
-                if mode in ("followers", "both"):
-                    self.log(f"  -> Found {len(active_followers)} followers (Streak: {streak}).")
-                    for f_item in active_followers:
-                        crawl_q.enqueue(f_item["username"], depth + 1, visited_set=visited)
-
-                if mode in ("following", "both"):
-                    self.log(f"  -> Found {len(active_following)} following (Streak: {streak}).")
-                    for f_item in active_following:
-                        crawl_q.enqueue(f_item["username"], depth + 1, visited_set=visited)
-
-                self.db.save_crawl_step_batch(
-                    center_user=actual_username,
-                    center_id=user_id,
-                    center_streak=streak,
-                    center_raw=raw_data,
-                    followers_list=active_followers,
-                    following_list=active_following
-                )
+                            self.gephi.stream_events_if_enabled(gephi_events, log_fn=self.log)
 
                 # Throttle large disk checkpoint JSON writes to at most once every 4 seconds
-                # (while always writing immediately when a crawl pauses, finishes, or changes depth)
                 now_ts = time.time()
                 if (now_ts - last_disk_ckpt_ts) >= 4.0 or len(crawl_q) < 2500:
                     self._save_checkpoint_to_db(start_username, crawl_q, visited)
                     last_disk_ckpt_ts = now_ts
-
-                self.cached_db_users, self.cached_db_edges = self.db.get_counts()
-                self._update_checkpoint_cache(start_username, crawl_q, visited, active_depth=depth)
-
-                # Check if Periodic Profile-Count Trigger is reached
-                if (
-                    self.discord.webhook_enabled
-                    and self.discord.periodic_enabled
-                    and self.discord.periodic_profiles > 0
-                    and crawled_count % self.discord.periodic_profiles == 0
-                ):
-                    self.discord.reset_periodic_timer()
-                    self.queue_periodic_discord_update(
-                        trigger_reason=f"Every {self.discord.periodic_profiles} Profiles"
-                    )
-
-                if self.gephi.enabled:
-                    gephi_events = []
-                    node_role = "start" if actual_username.lower() == start_username.lower() else "inspected"
-                    center_ev = self.gephi.build_node_event(
-                        username=actual_username,
-                        display_name=raw_data.get("name") or actual_username,
-                        user_id=user_id,
-                        streak=streak,
-                        total_xp=raw_data.get("totalXp", 0),
-                        learning_language=raw_data.get("learningLanguage", "unknown"),
-                        role=node_role
-                    )
-                    if center_ev:
-                        gephi_events.append(center_ev)
-
-                    for f_item in active_followers:
-                        f_name = f_item["username"]
-                        f_raw = f_item.get("raw_data") or {}
-                        f_ev = self.gephi.build_node_event(
-                            username=f_name,
-                            display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
-                            user_id=f_item.get("user_id", ""),
-                            streak=extract_best_streak(f_raw, 0),
-                            total_xp=f_raw.get("totalXp", 0),
-                            learning_language=f_raw.get("learningLanguage", "unknown"),
-                            role="discovered"
-                        )
-                        if f_ev:
-                            gephi_events.append(f_ev)
-                        gephi_events.extend(self.gephi.build_edge_events(f_name, actual_username))
-
-                    for f_item in active_following:
-                        f_name = f_item["username"]
-                        f_raw = f_item.get("raw_data") or {}
-                        f_ev = self.gephi.build_node_event(
-                            username=f_name,
-                            display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
-                            user_id=f_item.get("user_id", ""),
-                            streak=extract_best_streak(f_raw, 0),
-                            total_xp=f_raw.get("totalXp", 0),
-                            learning_language=f_raw.get("learningLanguage", "unknown"),
-                            role="discovered"
-                        )
-                        if f_ev:
-                            gephi_events.append(f_ev)
-                        gephi_events.extend(self.gephi.build_edge_events(actual_username, f_name))
-
-                    self.gephi.stream_events_if_enabled(gephi_events, log_fn=self.log)
 
                 delay_sec = max(0.05, float(self.settings_mgr.settings.get("request_delay_sec", 0.2)))
                 time.sleep(delay_sec)
@@ -886,6 +933,7 @@ class CrawlerWebBackend:
             {
                 "name": "⚙️ Active Toggles",
                 "value": (
+                    f"Threads: `{cfg.get('crawl_workers', 4)}` • "
                     f"Skip Scanned: `{'ON' if cfg.get('skip_scanned_profiles', True) else 'OFF'}` • "
                     f"Log Level: `{self.discord.log_level.upper()}` • "
                     f"Periodic Updates: `{periodic_str}`"
@@ -938,6 +986,7 @@ class CrawlerWebBackend:
                 f"**Live Settings & Depth Expansion:**\n"
                 f"• `{p} depth <number|off>` — Set Max Depth (e.g. `{p} depth 3` then `{p} resume`)\n"
                 f"• `{p} profiles <number|off>` — Set Max Profiles limit (e.g. `{p} profiles 100`)\n"
+                f"• `{p} threads <1-16>` — Set number of parallel crawler worker threads\n"
                 f"• `{p} infinite <on|off>` — Toggle Infinite Crawl mode\n"
                 f"• `{p} skip <on|off>` — Toggle passing over already-scanned accounts\n"
                 f"• `{p} mode <both|followers|following>` — Set crawl direction\n"
@@ -1029,6 +1078,23 @@ class CrawlerWebBackend:
             embed_title = f"⏭️ Skip Already-Scanned Accounts {'Enabled' if is_skip else 'Disabled'}"
             embed_desc = f"Pass over already-scanned accounts is now **{'ON' if is_skip else 'OFF'}**."
             embed_color = 0x58CC02
+
+        elif cmd in ("threads", "workers"):
+            if not args:
+                embed_desc = (
+                    f"Usage: `{prefix} threads <1-16>` "
+                    f"(Current: **{self.settings_mgr.settings.get('crawl_workers', 4)}** parallel workers)"
+                )
+            else:
+                try:
+                    w_val = max(1, min(16, int(args[0])))
+                    self.update_settings({"crawl_workers": w_val})
+                    embed_title = f"⚡ Parallel Crawler Threads Set to {w_val}"
+                    embed_desc = f"The crawler will now inspect up to **{w_val}** Duolingo profiles concurrently."
+                    embed_color = 0x58CC02
+                except ValueError:
+                    embed_desc = f"Invalid thread count `{args[0]}`. Choose a number between `1` and `16`."
+                    embed_color = 0xFF4B4B
 
         elif cmd == "mode":
             if not args or args[0].lower() not in ("both", "followers", "following"):

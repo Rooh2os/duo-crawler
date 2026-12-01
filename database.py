@@ -58,6 +58,10 @@ class DatabaseManager:
         self._conn = sqlite3.connect(self.db_name, check_same_thread=False, timeout=30.0)
         # In-memory set of lowercase usernames that already have summary/full data stored in SQLite
         self._known_summary_users = set()
+        # In-memory set of lowercase usernames that exist in the users table at all
+        self._existing_users_set = set()
+        # In-memory set of lowercase usernames that have already been fully crawled (for O(1) negative cache checks)
+        self._crawled_users_set = set()
         self.init_db()
 
     def close(self):
@@ -119,9 +123,21 @@ class DatabaseManager:
             """)
             self._conn.commit()
 
-            # Preload known usernames that already have user_id & raw_json so summary cards skip SELECTs
-            cursor.execute("SELECT LOWER(username) FROM users WHERE user_id IS NOT NULL AND user_id != '' AND raw_json IS NOT NULL")
-            self._known_summary_users = {r[0] for r in cursor.fetchall() if r[0]}
+            # Preload user lookup sets into RAM so negative cache lookups and bulk inserts skip SQLite SELECTs
+            cursor.execute("SELECT LOWER(username), user_id, raw_json, is_crawled FROM users")
+            self._known_summary_users.clear()
+            self._existing_users_set.clear()
+            self._crawled_users_set.clear()
+            for low_u, uid, r_json, is_cr in cursor.fetchall():
+                if not low_u:
+                    continue
+                self._existing_users_set.add(low_u)
+                if uid and r_json:
+                    self._known_summary_users.add(low_u)
+                if is_cr:
+                    self._crawled_users_set.add(low_u)
+                elif r_json and ('"courses"' in r_json or '"creationDate"' in r_json):
+                    self._crawled_users_set.add(low_u)
 
     def save_crawl_checkpoint(self, start_username, queue, visited, queued_set):
         """Saves the current BFS queue and visited set to SQLite so the crawl can be resumed."""
@@ -236,8 +252,11 @@ class DatabaseManager:
                 SET username = ?, user_id = ?, streak = ?, raw_json = ?
                 WHERE username = ?
             """, (username, final_id, final_streak, final_json, stored_uname))
+            self._existing_users_set.add(low)
             if final_id and final_json:
                 self._known_summary_users.add(low)
+            if is_incoming_full:
+                self._crawled_users_set.add(low)
         else:
             raw_json_str = json.dumps(raw_data) if raw_data else None
             final_id = str(user_id or "")
@@ -245,8 +264,11 @@ class DatabaseManager:
                 INSERT INTO users (username, user_id, streak, raw_json)
                 VALUES (?, ?, ?, ?)
             """, (username, final_id, int(incoming_streak), raw_json_str))
+            self._existing_users_set.add(low)
             if final_id and raw_json_str:
                 self._known_summary_users.add(low)
+            if is_incoming_full:
+                self._crawled_users_set.add(low)
 
     def add_user(self, username, user_id="", streak=0, raw_data=None):
         """Inserts or updates a user in the database."""
@@ -257,7 +279,10 @@ class DatabaseManager:
 
     def save_crawl_step_batch(self, center_user, center_id, center_streak, center_raw,
                               followers_list, following_list):
-        """Commits a crawled profile and all of its followers/following in ONE transaction."""
+        """
+        Commits a crawled profile and all of its followers/following in ONE transaction.
+        Uses bulk executemany() for newly discovered neighbors to avoid per-follower SELECT queries.
+        """
         with self._lock:
             cursor = self._conn.cursor()
             self._upsert_user_cursor(cursor, center_user, center_id, center_streak, center_raw)
@@ -265,31 +290,47 @@ class DatabaseManager:
                 "UPDATE users SET is_crawled = 1 WHERE LOWER(username) = LOWER(?)",
                 (center_user,)
             )
+            self._crawled_users_set.add(center_user.lower())
 
             follow_edges = []
-            for f_item in followers_list:
+            new_user_rows = []
+            seen_new_in_batch = set()
+
+            def _process_neighbor(f_item):
                 f_name = f_item["username"]
+                f_low = f_name.lower()
+                if f_low in self._known_summary_users or f_low in seen_new_in_batch:
+                    return
                 f_raw = f_item.get("raw_data") or {}
-                self._upsert_user_cursor(
-                    cursor, f_name,
-                    user_id=f_item.get("user_id", ""),
-                    streak=extract_best_streak(f_raw, 0),
-                    raw_data=f_raw
-                )
+                f_uid = str(f_item.get("user_id", "") or "")
+                f_streak = int(extract_best_streak(f_raw, 0))
+                if f_low not in self._existing_users_set:
+                    raw_str = json.dumps(f_raw) if f_raw else None
+                    new_user_rows.append((f_name, f_uid, f_streak, raw_str))
+                    seen_new_in_batch.add(f_low)
+                    self._existing_users_set.add(f_low)
+                    if f_uid and raw_str:
+                        self._known_summary_users.add(f_low)
+                else:
+                    self._upsert_user_cursor(cursor, f_name, user_id=f_uid, streak=f_streak, raw_data=f_raw)
+
+            for f_item in followers_list:
+                _process_neighbor(f_item)
+                f_name = f_item["username"]
                 if f_name != center_user:
                     follow_edges.append((f_name, center_user))
 
             for f_item in following_list:
+                _process_neighbor(f_item)
                 f_name = f_item["username"]
-                f_raw = f_item.get("raw_data") or {}
-                self._upsert_user_cursor(
-                    cursor, f_name,
-                    user_id=f_item.get("user_id", ""),
-                    streak=extract_best_streak(f_raw, 0),
-                    raw_data=f_raw
-                )
                 if center_user != f_name:
                     follow_edges.append((center_user, f_name))
+
+            if new_user_rows:
+                cursor.executemany(
+                    "INSERT OR IGNORE INTO users (username, user_id, streak, raw_json) VALUES (?, ?, ?, ?)",
+                    new_user_rows
+                )
 
             if follow_edges:
                 cursor.executemany(
@@ -301,9 +342,11 @@ class DatabaseManager:
     def get_cached_scanned_user(self, username):
         """
         Checks if a user has already been scanned in the database.
-        If so, returns their cached metadata and known followers/following lists
-        so the crawler can pass over them in milliseconds without hitting Duolingo's API.
+        Uses an O(1) RAM set check first so unscanned users never trigger a SQLite query.
         """
+        if username.lower() not in self._crawled_users_set:
+            return None
+
         with self._lock:
             cursor = self._conn.cursor()
             cursor.execute(
@@ -487,3 +530,5 @@ class DatabaseManager:
             cursor.execute("DELETE FROM crawl_checkpoint")
             self._conn.commit()
             self._known_summary_users.clear()
+            self._existing_users_set.clear()
+            self._crawled_users_set.clear()

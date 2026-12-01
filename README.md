@@ -14,7 +14,8 @@ Whether you want to map out how your Duolingo friends are connected, visualize m
 
 ## ✨ Features
 
-* **🕷️ Fast, Resumable Graph Scraper ($O(1)$ Bucketed Queue)**
+* **🕷️ Fast, Multi-Threaded & Resumable Graph Scraper ($O(1)$ Bucketed Queue)**
+  * **⚡ Parallel Multi-Threaded Crawling (1–16 Workers)**: Inspects multiple Duolingo profiles concurrently with persistent HTTP keep-alive connection pooling, parallel V2 + friends API fetching, and bulk `executemany` SQLite writes.
   * **4 Traversal Modes**:
     * **Lowest Depth First (BFS)**: Strictly finishes all profiles at Depth 1 before moving to Depth 2, Depth 2 before Depth 3, etc.
     * **Deepest First (DFS)**: Follows a single chain of connections as deep as possible before backtracking.
@@ -39,30 +40,13 @@ Whether you want to map out how your Duolingo friends are connected, visualize m
 * **💬 Discord Rich Embeds, Periodic Progress Updates & 2-Way Bot Commands**
   * Streams color-coded **Discord Rich Embeds** for crawl starts, pauses, depth layer completions, batched profile inspections, and errors across 5 verbosity levels (`off`, `errors`, `milestones`, `normal`, `verbose`).
   * **⏱️ Periodic Progress Updates**: Posts automatic progress bar embeds with crawl speed (`profiles/min`), current depth queue, and database totals every $X$ seconds or every $Y$ profiles.
-  * **🤖 Two-Way Discord Control**: Start, pause, resume, expand max depth, change log levels, and look up Duolingo profiles directly from a Discord channel (`!duo help`) with zero router port-forwarding required.
+  * **🤖 Two-Way Discord Control**: Start, pause, resume, adjust worker threads, expand max depth, change log levels, and look up Duolingo profiles directly from a Discord channel (`!duo help`) with zero router port-forwarding required.
 
 ---
 
 ## 🚀 Quick Start (Docker Compose)
 
-### Option 1: Run from Source (Recommended)
-
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/rooh2os/duo-crawler.git
-   cd duo-crawler
-   ```
-2. Start the container in the background:
-   ```bash
-   docker compose up -d --build
-   ```
-3. Open your browser and visit:
-   ```text
-   http://localhost:8000
-   ```
-   *(Or `http://<YOUR-SERVER-LAN-IP>:8000` if running on a home server.)*
-
-### Option 2: Run the Pre-Built Image from GitHub Container Registry (`ghcr.io`)
+### Option 1: Run the Pre-Built Image from GitHub Container Registry (`ghcr.io`)
 
 This repository includes a GitHub Actions workflow (`.github/workflows/docker-publish.yml`) that automatically builds `linux/amd64` and `linux/arm64` Docker images on every push to `main`.
 
@@ -71,7 +55,7 @@ Create a `docker-compose.yml` file anywhere on your server:
 ```yaml
 services:
   duo-crawler:
-    image: ghcr.io/rooh2os/duo-crawler:latest
+    image: ghcr.io/<your-github-username>/<your-repo-name>:latest
     container_name: duo-crawler
     restart: unless-stopped
     ports:
@@ -90,7 +74,20 @@ docker compose pull
 docker compose up -d
 ```
 
-All persistent data—including your SQLite database (`duolingo_network.db`), resumable crawl checkpoints, and configuration (`duolingo_crawler_settings.json`)—is stored inside `./data/`.
+Open your browser and visit `http://localhost:8000` (or `http://<YOUR-SERVER-LAN-IP>:8000` if running on a home server). All persistent data—including your SQLite database (`duolingo_network.db`), resumable crawl checkpoints, and configuration (`duolingo_crawler_settings.json`)—is stored inside `./data/`.
+
+### Option 2: Build & Run from Source
+
+1. Clone this repository:
+   ```bash
+   git clone https://github.com/<YOUR-GITHUB-USERNAME>/<YOUR-REPO-NAME>.git
+   cd <YOUR-REPO-NAME>
+   ```
+2. Build and start the container:
+   ```bash
+   docker build -t duo-crawler .
+   docker run -d -p 8000:8000 -v $(pwd)/data:/data --name duo-crawler duo-crawler
+   ```
 
 ---
 
@@ -101,9 +98,9 @@ Duolingo requires a logged-in session token to view follower and following lists
 1. Log in to [duolingo.com](https://www.duolingo.com) in your web browser on your PC.
 2. Press **`F12`** (or right-click $\rightarrow$ **Inspect**) to open Developer Tools.
 3. Go to the **Application** tab (Chrome/Edge) or **Storage** tab (Firefox) $\rightarrow$ expand **Cookies** $\rightarrow$ click `https://www.duolingo.com`.
-4. Find the cookie named **`jwt_token`**, copy its value, and paste it into **`⚙️ Settings & Gephi Sync` $\rightarrow$ Duolingo JWT Bearer Token** in the Web UI.
+4. Find the cookie named **`jwt_token`**, copy its value, and paste it into **`⚙️ Settings` $\rightarrow$ Duolingo JWT Bearer Token** in the Web UI.
 
-*(Want to test the app offline first? Check **Use Demo Simulation Mode** in the Settings tab to crawl realistic synthetic profiles with zero authentication!)*
+*(Want to test the app offline first? Check **Use Demo Simulation Mode** in the **⚙️ Settings** tab to crawl realistic synthetic profiles with zero authentication!)*
 
 ---
 
@@ -126,7 +123,7 @@ You don't need Gephi open while crawling. Whenever you want to inspect your netw
 
 ### Method C: Push Live or On-Demand to Gephi's Master Server
 1. In Gephi on your PC, go to **Streaming $\rightarrow$ Master Server**, right-click **Master Server**, and click **Start**.
-2. In the crawler Web UI (`⚙️ Settings & Gephi Sync`), click **`📍 Use My PC's IP`** to auto-detect your PC's LAN IP address.
+2. In the crawler Web UI (**`⚙️ Settings`**), click **`📍 Use My PC's IP`** to auto-detect your PC's LAN IP address.
 3. Click **`🔌 Test Connection to PC`**, then click **`📤 Push Entire DB to Gephi Now`** (or check **🔴 Live Push to PC's Gephi While Crawling**).
 
 > **💡 Recommended Gephi Layout:** Run **ForceAtlas 2** with **LinLog mode** and **Prevent Overlap** checked (Scaling `15–25`, Gravity `1.0`), then finish with **Noverlap** and **Label Adjust**.
@@ -137,13 +134,13 @@ You don't need Gephi open while crawling. Whenever you want to inspect your netw
 
 ### 1. Outgoing Rich Embeds & Periodic Progress Updates
 1. In Discord, open **Channel Settings $\rightarrow$ Integrations $\rightarrow$ Webhooks $\rightarrow$ New Webhook** and copy the Webhook URL.
-2. Paste it into **`⚙️ Settings & Gephi Sync` $\rightarrow$ Section 4** in the Web UI and check **💬 Enable Outgoing Discord Webhook Rich Embeds**.
+2. Paste it into **`⚙️ Settings` $\rightarrow$ Section 4** in the Web UI and check **💬 Enable Outgoing Discord Webhook Rich Embeds**.
 3. Choose your **Log Verbosity Level** (`off`, `errors`, `milestones`, `normal`, or `verbose`) and configure **⏱️ Periodic Crawl Progress Embeds** (e.g., every `120` seconds or every `25` profiles).
 
 ### 2. Two-Way Interactive Bot Commands (`!duo`)
 To control the crawler directly from a Discord channel (works behind home NAT without port forwarding):
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications), enable **Message Content Intent** under the **Bot** tab, and invite it to your server with `View Channels`, `Send Messages`, and `Read Message History`.
-2. Paste your **Bot Token** and **Channel ID** into Section 4B of the **Settings** tab and check **🤖 Listen for Interactive Commands in Discord Channel**.
+2. Paste your **Bot Token** and **Channel ID** into Section 4B of the **`⚙️ Settings`** tab and check **🤖 Listen for Interactive Commands in Discord Channel**.
 
 | Command | Description |
 | :--- | :--- |
@@ -154,6 +151,7 @@ To control the crawler directly from a Discord channel (works behind home NAT wi
 | `!duo stop` | Stops the active crawl and saves the current checkpoint |
 | `!duo depth <N\|off>` | Updates Max Depth limit on the fly (e.g., `!duo depth 3` then `!duo resume`) |
 | `!duo profiles <N\|off>` | Updates Max Profiles limit on the fly |
+| `!duo threads <1-16>` | Sets the number of parallel crawler worker threads |
 | `!duo infinite <on\|off>` | Toggles Infinite Crawl mode |
 | `!duo skip <on\|off>` | Toggles passing over already-scanned accounts |
 | `!duo mode <both\|followers\|following>` | Changes the crawl direction |
@@ -177,7 +175,7 @@ duo-crawler/
 ├── Dockerfile                  # Python 3.12 container definition
 ├── docker-compose.yml          # Docker Compose service & persistent ./data volume
 ├── index.html                  # Single-Page Web UI Frontend (Tailwind CSS & Vanilla JS)
-├── duolingo_crawler.py         # HTTP server, REST API endpoints & O(1) CrawlQueue worker
+├── duolingo_crawler.py         # HTTP server, REST API endpoints & multi-threaded O(1) CrawlQueue
 ├── duolingo_client.py          # Duolingo V1 + V2 API client & offline simulation engine
 ├── discord_integration.py      # Discord rich embed streamer, periodic timer & 2-way bot poller
 ├── database.py                 # Indexed WAL SQLite manager, RAM user cache & crawl checkpoints

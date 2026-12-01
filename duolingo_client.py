@@ -8,6 +8,7 @@ including the 2023-05-23 V2 profile endpoint required for Chess, Math, and Music
 import random
 from concurrent.futures import ThreadPoolExecutor
 import requests
+from requests.adapters import HTTPAdapter
 from database import extract_best_streak
 
 
@@ -100,13 +101,16 @@ def merge_course_lists(v1_courses, v2_courses):
 class DuolingoClient:
     """
     Fetches user information and follower/following lists.
-    Supports Live API queries (with optional JWT token) as well as a built-in
-    Simulation Mode for testing the graph and database offline.
+    Uses a larger HTTP keep-alive connection pool for multi-threaded crawling
+    and fetches V2 course enrichment concurrently with followers/following.
     """
 
-    def __init__(self, jwt_token="", use_simulation=False):
+    def __init__(self, jwt_token="", use_simulation=False, pool_maxsize=32):
         self.use_simulation = use_simulation
         self.session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=pool_maxsize, pool_maxsize=pool_maxsize)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                           "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -161,9 +165,9 @@ class DuolingoClient:
         user_data["courses"] = merge_course_lists(v1_courses, [])
         return user_data
 
-    def get_user_info(self, username):
+    def get_user_info(self, username, enrich_v2=True):
         """
-        Looks up a username to get their full Duolingo profile data, merging
+        Looks up a username to get their full Duolingo profile data, optionally merging
         both the 2017-06-30 profile and the 2023-05-23 courses (Chess, Math, Music).
         """
         if self.use_simulation:
@@ -180,8 +184,10 @@ class DuolingoClient:
             user_data = users[0]
             user_id = str(user_data.get("id", ""))
 
-            # Enrich with 2023-05-23 API so Chess, Math, and Music courses are included
-            user_data = self._enrich_with_v2_user_data(user_data, user_id)
+            if enrich_v2:
+                user_data = self._enrich_with_v2_user_data(user_data, user_id)
+            else:
+                user_data["courses"] = merge_course_lists(user_data.get("courses") or [], [])
 
             best_streak = extract_best_streak(user_data, fallback=0)
             user_data["streak"] = best_streak
@@ -193,6 +199,38 @@ class DuolingoClient:
             }
         except Exception as e:
             raise RuntimeError(f"API Lookup Error for '{username}': {e}")
+
+    def fetch_profile_and_connections(self, username, mode="both", log_fn=None):
+        """
+        High-speed combined fetcher for the multi-threaded crawler:
+        1. Queries V1 user info to resolve user_id.
+        2. Concurrently fetches V2 user data (Chess/Math/Music + streakData) AND
+           followers/following lists in parallel so V2 adds zero extra wait time.
+        """
+        if self.use_simulation:
+            info = self._simulate_user_info(username)
+            followers, following = self.get_connections(username, info["user_id"], mode=mode, log_fn=log_fn)
+            return info, followers, following
+
+        info = self.get_user_info(username, enrich_v2=False)
+        if not info:
+            return None, [], []
+
+        actual_username = info["username"]
+        user_id = info["user_id"]
+        user_data = info["raw_data"]
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            v2_future = pool.submit(self._enrich_with_v2_user_data, user_data, user_id)
+            conn_future = pool.submit(self.get_connections, actual_username, user_id, mode, log_fn)
+            enriched_data = v2_future.result()
+            followers, following = conn_future.result()
+
+        best_streak = extract_best_streak(enriched_data, fallback=info["streak"])
+        enriched_data["streak"] = best_streak
+        info["streak"] = best_streak
+        info["raw_data"] = enriched_data
+        return info, followers, following
 
     def get_user_info_by_id(self, user_id):
         """Fallback lookup by numeric Duolingo user ID if a friend card lacks a username."""

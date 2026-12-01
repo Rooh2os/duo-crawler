@@ -15,7 +15,7 @@ class SettingsManager:
     settings files are seamlessly upgraded without losing saved data (like JWT tokens).
     """
 
-    CURRENT_SCHEMA_VERSION = 8
+    CURRENT_SCHEMA_VERSION = 10
 
     DEFAULT_SETTINGS = {
         "schema_version": CURRENT_SCHEMA_VERSION,
@@ -28,6 +28,7 @@ class SettingsManager:
         "max_profiles": 15,
         "infinite_crawl": False,
         "skip_scanned_profiles": True,
+        "crawl_workers": 4,
         "use_simulation": False,
         "jwt_token": "",
         "request_delay_sec": 0.2,
@@ -39,6 +40,9 @@ class SettingsManager:
         "discord_webhook_enabled": False,
         "discord_webhook_url": "",
         "discord_log_level": "milestones",
+        "discord_periodic_enabled": True,
+        "discord_periodic_interval_sec": 120,
+        "discord_periodic_profiles": 25,
         "discord_commands_enabled": False,
         "discord_bot_token": "",
         "discord_channel_id": "",
