@@ -75,6 +75,388 @@
   <main class="flex-1 p-6 max-w-[1600px] w-full mx-auto">
 
     <!-- =============================================================== -->
+    <!-- TAB 1: SCRAPER PAGE                                             -->
+    <!-- =============================================================== -->
+    <section id="page-scraper" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Left Column: Crawler Configuration & Controls -->
+      <div class="lg:col-span-5 space-y-5">
+
+        <!-- Card 1: Starting Target & Traversal -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
+          <h2 class="text-sm font-extrabold text-emerald-400 uppercase tracking-wider">1. Target & Crawl Traversal</h2>
+
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div class="sm:col-span-8">
+              <label class="block text-xs font-medium text-slate-400 mb-1">Starting Duolingo Username</label>
+              <input id="start_username" type="text" value="DuoOwl" onchange="saveSettings()"
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-semibold focus:outline-none focus:border-emerald-500" />
+            </div>
+            <div class="sm:col-span-4">
+              <label class="block text-xs font-medium text-slate-400 mb-1">⚡ Threads (1–16)</label>
+              <input id="crawl_workers" type="number" min="1" max="16" value="4" onchange="syncCrawlWorkers(this.value)"
+                class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-semibold focus:outline-none focus:border-emerald-500" />
+            </div>
+          </div>
+
+          <!-- Crawl Direction -->
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1.5">Connections Direction</label>
+            <div class="grid grid-cols-3 gap-2 text-xs font-semibold">
+              <label class="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 cursor-pointer hover:border-slate-600">
+                <input type="radio" name="crawl_direction" value="both" checked onchange="saveSettings()" class="accent-emerald-500" />
+                <span>Both</span>
+              </label>
+              <label class="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 cursor-pointer hover:border-slate-600">
+                <input type="radio" name="crawl_direction" value="followers" onchange="saveSettings()" class="accent-emerald-500" />
+                <span>Followers</span>
+              </label>
+              <label class="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 cursor-pointer hover:border-slate-600">
+                <input type="radio" name="crawl_direction" value="following" onchange="saveSettings()" class="accent-emerald-500" />
+                <span>Following</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Traversal Order Mode -->
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1">Queue Traversal Order</label>
+            <select id="crawl_order_mode" onchange="syncOrderMode(this.value)"
+              class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs font-semibold">
+              <option value="lowest_depth_first">Lowest Depth First (Finish lower depth before moving higher - BFS)</option>
+              <option value="deepest_first">Deepest First (Follow chains deep before backtracking - DFS)</option>
+              <option value="fifo">Standard FIFO Queue (First-In, First-Out discovery order)</option>
+              <option value="random">Random Walk (Pick random profiles from queue)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Card 2: Stop Rules & Cached Pass-Over -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-3.5">
+          <h2 class="text-sm font-extrabold text-sky-400 uppercase tracking-wider">2. Stop Limits & Smart Caching</h2>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="bg-slate-950/60 border border-slate-800 p-3 rounded-xl space-y-2">
+              <label class="flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
+                <input id="use_depth_limit" type="checkbox" checked onchange="updateStopRuleUI(); saveSettings();" class="accent-sky-400 w-4 h-4" />
+                <span>Limit by Max Depth</span>
+              </label>
+              <div class="flex items-center gap-2">
+                <input id="max_depth" type="number" min="1" max="50" value="2" onchange="updateStopRuleUI(); saveSettings();"
+                  class="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm font-bold" />
+                <span class="text-xs text-slate-400">hops</span>
+              </div>
+            </div>
+
+            <div class="bg-slate-950/60 border border-slate-800 p-3 rounded-xl space-y-2">
+              <label class="flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
+                <input id="use_profiles_limit" type="checkbox" checked onchange="updateStopRuleUI(); saveSettings();" class="accent-sky-400 w-4 h-4" />
+                <span>Limit by Max Profiles</span>
+              </label>
+              <div class="flex items-center gap-2">
+                <input id="max_profiles" type="number" min="1" max="1000000" value="15" onchange="updateStopRuleUI(); saveSettings();"
+                  class="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm font-bold" />
+                <span class="text-xs text-slate-400">new</span>
+              </div>
+            </div>
+          </div>
+
+          <label class="flex items-center gap-2.5 text-xs font-bold text-amber-300 cursor-pointer pt-1">
+            <input id="infinite_crawl" type="checkbox" onchange="updateStopRuleUI(); saveSettings();" class="accent-amber-400 w-4 h-4" />
+            <span>♾️ Infinite Crawl (Ignore limits & run continuously until stopped)</span>
+          </label>
+
+          <label class="flex items-center gap-2.5 text-xs font-bold text-emerald-300 cursor-pointer">
+            <input id="skip_scanned_profiles" type="checkbox" checked onchange="syncSkipScanned(this.checked)" class="accent-emerald-500 w-4 h-4" />
+            <span>⏭️ Pass Over Already-Scanned Accounts (Instant depth expansion via SQLite cache)</span>
+          </label>
+
+          <p id="active-stop-rule-text" class="text-[11px] text-slate-400 italic bg-slate-950/80 px-3 py-2 rounded-lg border border-slate-800">
+            Active Rule: Stop at Depth 2 OR 15 Profiles (whichever comes first).
+          </p>
+        </div>
+
+        <!-- Card 3: Action Controls & Quick Sync Toggles -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
+          <h2 class="text-sm font-extrabold text-purple-400 uppercase tracking-wider">3. Crawl Controls & Exports</h2>
+
+          <div class="grid grid-cols-2 gap-2.5">
+            <button id="btn-start-crawl" onclick="startCrawl()" class="px-4 py-2.5 rounded-xl text-xs font-extrabold duo-green text-white shadow disabled:opacity-40">
+              ▶ Start New Crawl
+            </button>
+            <button id="btn-stop-crawl" onclick="stopCrawl()" disabled class="px-4 py-2.5 rounded-xl text-xs font-extrabold duo-red text-white shadow disabled:opacity-40">
+              ⏹ Stop & Save Queue
+            </button>
+            <button id="btn-resume-crawl" onclick="resumeCrawl()" disabled class="col-span-2 px-4 py-2.5 rounded-xl text-xs font-extrabold duo-blue text-white shadow disabled:opacity-40">
+              ⏯ Resume Crawl (No saved queue)
+            </button>
+          </div>
+
+          <!-- Quick Live Stream & Discord Toggles -->
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+            <label class="flex items-center gap-2 cursor-pointer text-slate-300">
+              <input id="gephi_streaming_enabled" type="checkbox" onchange="syncGephiToggle(this.checked)" class="accent-emerald-500 w-3.5 h-3.5" />
+              <span>🔴 Live Push to PC's Gephi While Crawling</span>
+            </label>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+              <label class="flex items-center gap-2 cursor-pointer text-indigo-300 font-semibold">
+                <input id="scraper_discord_enabled" type="checkbox" onchange="syncDiscordToggle(this.checked)" class="accent-indigo-500 w-3.5 h-3.5" />
+                <span>💬 Discord Webhook</span>
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer text-sky-300">
+                <input id="scraper_discord_periodic" type="checkbox" checked onchange="syncDiscordPeriodic(this.checked)" class="accent-sky-400 w-3.5 h-3.5" />
+                <span>⏱️ Periodic</span>
+              </label>
+              <select id="scraper_discord_log_level" onchange="syncDiscordLogLevel(this.value)"
+                class="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-white text-[11px]">
+                <option value="off">Off</option>
+                <option value="errors">Errors</option>
+                <option value="milestones">Milestones</option>
+                <option value="normal">Normal</option>
+                <option value="verbose">Verbose</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- 1-Click Exports & Gephi Sync -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+            <button onclick="pushDbToGephi()" class="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
+              📤 Push DB to Gephi
+            </button>
+            <button onclick="backfillStreaks()" class="px-3 py-2 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40">
+              ⚡ Backfill Streaks
+            </button>
+            <a href="/api/export/gexf" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-center">
+              🌐 Download .GEXF
+            </a>
+            <a href="/api/export/graphml" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-center">
+              📊 .GraphML
+            </a>
+            <a href="/api/export/csv" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-center">
+              📄 Edge .CSV
+            </a>
+            <a href="/api/export/html" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-center">
+              🗺️ Interactive Map
+            </a>
+          </div>
+
+          <div class="pt-1 flex justify-end">
+            <button onclick="confirmClearDb()" class="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-red-950/60 hover:bg-red-900/70 text-red-300 border border-red-800/60">
+              🗑 Clear SQLite Database
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Column: Live Telemetry Cards & Scrollable Activity Terminal -->
+      <div class="lg:col-span-7 flex flex-col gap-5">
+
+        <!-- 6 Live Telemetry Cards -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Crawled (Run)</div>
+            <div id="stat-crawled" class="text-xl font-extrabold text-emerald-400 mt-0.5">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Current Depth</div>
+            <div id="stat-depth" class="text-xl font-extrabold text-sky-400 mt-0.5">0</div>
+          </div>
+          <div class="bg-slate-900 border border-sky-500/30 rounded-2xl p-3.5 text-center">
+            <div id="stat-depth-queue-label" class="text-[11px] font-semibold text-sky-300 uppercase">Depth 0 Queue</div>
+            <div id="stat-depth-queue" class="text-xl font-extrabold text-sky-300 mt-0.5">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Total Queue</div>
+            <div id="stat-queue" class="text-xl font-extrabold text-amber-400 mt-0.5">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Total DB Users</div>
+            <div id="stat-db-users" class="text-xl font-extrabold text-white mt-0.5">0</div>
+          </div>
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
+            <div class="text-[11px] font-semibold text-slate-400 uppercase">Follow Arrows</div>
+            <div id="stat-db-edges" class="text-xl font-extrabold text-purple-400 mt-0.5">0</div>
+          </div>
+        </div>
+
+        <!-- Activity Log Terminal -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl shadow-lg flex-1 flex flex-col overflow-hidden">
+          <div class="px-4 py-3 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+              <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-200">Crawler Activity Log</h3>
+              <span id="log-line-count" class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400">0 lines</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-xs">
+              <label class="flex items-center gap-1.5 cursor-pointer text-slate-300">
+                <input id="log-auto-follow" type="checkbox" checked onchange="if(this.checked) scrollToLatestLog()" class="accent-emerald-500" />
+                <span>📌 Follow Log</span>
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer text-slate-300">
+                <input id="log-newest-top" type="checkbox" onchange="renderLogBuffer()" class="accent-sky-400" />
+                <span>⬆️ Newest on Top</span>
+              </label>
+              <button onclick="scrollToLatestLog(true)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold">
+                🎯 Jump to Latest
+              </button>
+              <button onclick="clearLogs()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold">
+                🧹 Clear
+              </button>
+            </div>
+          </div>
+          <pre id="log-terminal" class="p-4 text-xs font-mono text-emerald-300 bg-slate-950/90 h-[600px] max-h-[600px] overflow-y-auto whitespace-pre-wrap leading-relaxed select-text"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- =============================================================== -->
+    <!-- TAB 2: USER PROFILE VIEWER PAGE                                 -->
+    <!-- =============================================================== -->
+    <section id="page-viewer" class="hidden space-y-5">
+
+      <!-- Search & History Navigation Bar -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <button id="btn-exp-back" onclick="viewerGoBack()" disabled class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40">
+            ◀ Back
+          </button>
+          <button id="btn-exp-forward" onclick="viewerGoForward()" disabled class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40">
+            Forward ▶
+          </button>
+        </div>
+
+        <div class="flex-1 max-w-xl flex items-center gap-2">
+          <input id="viewer-search-input" type="text" placeholder="Enter any Duolingo username (e.g. DuoOwl)..."
+            onkeydown="if(event.key==='Enter') searchViewerProfile()"
+            class="flex-1 px-4 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-semibold focus:outline-none focus:border-sky-500" />
+          <button id="btn-viewer-search" onclick="searchViewerProfile()" class="px-4 py-2 rounded-xl text-xs font-extrabold duo-blue text-white shadow">
+            🔍 Inspect User
+          </button>
+        </div>
+
+        <button onclick="useViewerUserForCrawl()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
+          🎯 Set as Crawl Start User
+        </button>
+      </div>
+
+      <p id="viewer-status-text" class="text-xs font-semibold text-sky-400 px-1">
+        Enter a Duolingo username above and click 'Inspect User' to view their profile, courses (including Chess/Math/Music), and clickable social graph.
+      </p>
+
+      <!-- Profile Hero Banner -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-wrap items-center justify-between gap-4">
+        <div class="flex items-center gap-4">
+          <div class="w-16 h-16 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center overflow-hidden">
+            <img id="viewer-avatar-img" src="" alt="Avatar" class="hidden w-full h-full object-cover" />
+            <span id="viewer-avatar-fallback" class="text-xl font-extrabold text-emerald-400">🦉</span>
+          </div>
+          <div>
+            <h2 id="viewer-display-name" class="text-xl font-extrabold text-white">No Profile Loaded</h2>
+            <p id="viewer-handle" class="text-xs font-mono text-slate-400">@username • User ID: --</p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs font-bold">
+          <span id="badge-streak" class="px-3 py-1.5 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/30">🔥 Streak: --</span>
+          <span id="badge-xp" class="px-3 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">⚡ Total XP: --</span>
+          <span id="badge-lang" class="px-3 py-1.5 rounded-xl bg-sky-500/20 text-sky-300 border border-sky-500/30">🌍 Learning: --</span>
+          <span id="badge-plus" class="px-3 py-1.5 rounded-xl bg-purple-500/20 text-purple-300 border border-purple-500/30">👑 --</span>
+        </div>
+      </div>
+
+      <!-- Profile Details & Clickable Friends Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+        <!-- Left 7 Cols: Overview, Courses Table, Raw JSON -->
+        <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col gap-4">
+          <div class="flex items-center gap-2 border-b border-slate-800 pb-3">
+            <button id="subtab-btn-overview" onclick="switchViewerSubtab('overview')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white">
+              📋 Profile Overview
+            </button>
+            <button id="subtab-btn-courses" onclick="switchViewerSubtab('courses')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
+              📚 Courses (0)
+            </button>
+            <button id="subtab-btn-raw" onclick="switchViewerSubtab('raw')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
+              🧬 Raw API Fields
+            </button>
+          </div>
+
+          <div id="subtab-overview">
+            <pre id="viewer-overview-pre" class="p-4 rounded-xl bg-slate-950/90 border border-slate-800 text-xs font-mono text-slate-200 whitespace-pre-wrap leading-relaxed h-[420px] overflow-y-auto">Search for a user above to inspect their full Duolingo profile details.</pre>
+          </div>
+
+          <div id="subtab-courses" class="hidden h-[420px] overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/80">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-900 text-slate-400 uppercase sticky top-0">
+                <tr>
+                  <th class="py-2.5 px-3">Course / Subject</th>
+                  <th class="py-2.5 px-3">From → Learning</th>
+                  <th class="py-2.5 px-3 text-right">XP</th>
+                  <th class="py-2.5 px-3 text-right">Crowns</th>
+                  <th class="py-2.5 px-3">Course ID</th>
+                </tr>
+              </thead>
+              <tbody id="viewer-courses-tbody" class="divide-y divide-slate-800/80"></tbody>
+            </table>
+          </div>
+
+          <div id="subtab-raw" class="hidden h-[420px] overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/80">
+            <table class="w-full text-left text-xs font-mono">
+              <thead class="bg-slate-900 text-slate-400 uppercase sticky top-0">
+                <tr>
+                  <th class="py-2 px-3 w-48">Field Key</th>
+                  <th class="py-2 px-3">Value</th>
+                </tr>
+              </thead>
+              <tbody id="viewer-raw-tbody" class="divide-y divide-slate-800/80"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Right 5 Cols: Clickable Following & Followers Lists -->
+        <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col gap-4">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div class="flex items-center gap-2">
+              <button id="ftab-btn-following" onclick="switchFriendsTab('following')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white">
+                Following (0)
+              </button>
+              <button id="ftab-btn-followers" onclick="switchFriendsTab('followers')" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white">
+                Followers (0)
+              </button>
+            </div>
+            <span class="text-[11px] text-slate-400 italic">Click any user to inspect</span>
+          </div>
+
+          <div id="ftab-following" class="h-[420px] overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/80">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-900 text-slate-400 uppercase sticky top-0">
+                <tr>
+                  <th class="py-2.5 px-3">Username</th>
+                  <th class="py-2.5 px-3">Display Name</th>
+                  <th class="py-2.5 px-3 text-right">Total XP</th>
+                </tr>
+              </thead>
+              <tbody id="viewer-following-tbody" class="divide-y divide-slate-800/80"></tbody>
+            </table>
+          </div>
+
+          <div id="ftab-followers" class="hidden h-[420px] overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/80">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-900 text-slate-400 uppercase sticky top-0">
+                <tr>
+                  <th class="py-2.5 px-3">Username</th>
+                  <th class="py-2.5 px-3">Display Name</th>
+                  <th class="py-2.5 px-3 text-right">Total XP</th>
+                </tr>
+              </thead>
+              <tbody id="viewer-followers-tbody" class="divide-y divide-slate-800/80"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =============================================================== -->
     <!-- TAB 3: SETTINGS PAGE                                            -->
     <!-- =============================================================== -->
     <section id="page-settings" class="hidden max-w-4xl mx-auto space-y-6">
