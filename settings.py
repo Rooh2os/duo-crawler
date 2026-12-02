@@ -16,7 +16,7 @@ class SettingsManager:
     Includes modular `plugin_*_enabled` flags so unused subsystems can be turned off.
     """
 
-    CURRENT_SCHEMA_VERSION = 12
+    CURRENT_SCHEMA_VERSION = 13
 
     DEFAULT_SETTINGS = {
         "schema_version": CURRENT_SCHEMA_VERSION,
@@ -56,7 +56,7 @@ class SettingsManager:
         "discord_commands_enabled": False,
         "discord_bot_token": "",
         "discord_channel_id": "",
-        "discord_command_prefix": "!duo",
+        "discord_command_prefix": "/duo",
         # Tailscale Cluster Plugin Settings
         "cluster_mode": "primary",
         "cluster_primary_url": "http://100.118.216.8:8000",
@@ -139,6 +139,11 @@ class SettingsManager:
                     was_upgraded = True
             else:
                 was_upgraded = True
+
+        # Automatically upgrade legacy '!duo' prefix to '/duo' when migrating to Schema v13
+        if old_version < 13 and merged.get("discord_command_prefix") == "!duo":
+            merged["discord_command_prefix"] = "/duo"
+            was_upgraded = True
 
         merged["schema_version"] = self.CURRENT_SCHEMA_VERSION
         return merged, was_upgraded, old_version

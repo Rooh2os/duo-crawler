@@ -366,9 +366,15 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/discord/status":
                 self.backend.sync_discord_config()
-                res = self.backend.handle_discord_command("!duo status", author_name="WebUI")
+                res = self.backend.handle_discord_command("/duo status", author_name="WebUI")
                 self._send_json({"ok": res.get("ok", True), "message": "Posted live status embed to Discord."})
                 self._log_http_event(200, start_ts, note="Pushed live status embed to Discord")
+                return
+            if path == "/api/discord/sync-commands":
+                self.backend.sync_discord_config()
+                ok, msg = self.backend.discord.register_slash_commands()
+                self._send_json({"ok": ok, "message": msg})
+                self._log_http_event(200, start_ts, note=f"Synced Discord / slash commands (ok={ok})")
                 return
             if path == "/api/discord/command":
                 self.backend.sync_discord_config()

@@ -75,6 +75,14 @@ class DiscordCommandRouter:
                 "inline": False
             }
         ]
+        cluster_md = self.backend.cluster.format_cluster_speeds_markdown()
+        if cluster_md:
+            fields.append({
+                "name": "🌐 Cluster Server Speeds (Profiles/Min)",
+                "value": cluster_md,
+                "inline": False
+            })
+
         self.backend.discord.enqueue_embed(
             title="⏱️ Periodic Crawl Progress Update",
             description=f"Active crawl started from **@{cfg.get('start_username', 'DuoOwl')}** • Trigger: `{trigger_reason}`",
@@ -82,57 +90,67 @@ class DiscordCommandRouter:
             fields=fields
         )
 
-    def handle_command(self, raw_command_text, author_name="Discord"):
+    def handle_command(self, raw_command_text, author_name="Discord", post_to_channel=True):
         cfg = self.backend.settings
-        prefix = (cfg.get("discord_command_prefix") or "!duo").strip()
+        prefix = (cfg.get("discord_command_prefix") or "/duo").strip()
         cmdline = (raw_command_text or "").strip()
+
+        # Strip '/duo', '!duo', or leading '/' so native slash commands and text commands share the same router
         if cmdline.lower().startswith(prefix.lower()):
             cmdline = cmdline[len(prefix):].strip()
+        elif cmdline.lower().startswith("/duo"):
+            cmdline = cmdline[4:].strip()
         elif cmdline.lower().startswith("!duo"):
             cmdline = cmdline[4:].strip()
+        elif cmdline.startswith("/"):
+            cmdline = cmdline[1:].strip()
 
         parts = cmdline.split()
         sub = parts[0].lower() if parts else "help"
         args = parts[1:]
 
-        self.backend.log(f"[💬 Discord Cmd from @{author_name}] {prefix} {cmdline}")
+        self.backend.log(f"[💬 Discord /Cmd from @{author_name}] /duo {cmdline}")
 
         def _reply(title, description="", color=0x58CC02, fields=None):
-            ok, msg = self.backend.discord.send_embed_sync(
-                title=title,
-                description=description,
-                color=color,
-                fields=fields
-            )
+            ok, msg = True, "Handled via Slash Interaction"
+            if post_to_channel:
+                ok, msg = self.backend.discord.send_embed_sync(
+                    title=title,
+                    description=description,
+                    color=color,
+                    fields=fields
+                )
             return {
                 "ok": True,
                 "discord_sent": ok,
                 "discord_msg": msg,
                 "title": title,
                 "description": description,
+                "color": color,
                 "fields": fields or []
             }
 
         if sub in ("help", "?"):
             help_desc = (
-                f"**`{prefix} status`** — View live crawler telemetry & database totals\n"
-                f"**`{prefix} start [username]`** — Start a new crawl (optionally set starting user)\n"
-                f"**`{prefix} resume`** — Resume saved crawl from SQLite checkpoint\n"
-                f"**`{prefix} stop`** — Pause/stop active crawl and save checkpoint\n"
-                f"**`{prefix} depth <N|off>`** — Set Max Depth limit (e.g. `{prefix} depth 3`)\n"
-                f"**`{prefix} profiles <N|off>`** — Set Max Profiles limit (e.g. `{prefix} profiles 200`)\n"
-                f"**`{prefix} threads <1-16>`** — Set number of parallel crawler worker threads\n"
-                f"**`{prefix} infinite <on|off>`** — Toggle Infinite Crawl mode\n"
-                f"**`{prefix} skip <on|off>`** — Toggle passing over already-scanned accounts\n"
-                f"**`{prefix} mode <both|followers|following>`** — Set connections direction\n"
-                f"**`{prefix} order <bfs|dfs|fifo|random>`** — Set queue traversal order\n"
-                f"**`{prefix} periodic <on|off|sec> [profiles]`** — Configure periodic progress updates\n"
-                f"**`{prefix} loglevel <off|errors|milestones|normal|verbose>`** — Change Discord log verbosity\n"
-                f"**`{prefix} user <username>`** — Inspect a Duolingo user profile & courses\n"
-                f"**`{prefix} gephi`** — Push full SQLite database snapshot to Gephi on PC\n"
-                f"**`{prefix} backfill`** — Backfill missing streaks for outer-edge frontier nodes"
+                "**Native Discord `/` Slash Commands:**\n"
+                "**`/duo status`** *(or `/status`)* — View live crawler telemetry, cluster speeds & DB totals\n"
+                "**`/duo start [username]`** *(or `/start`)* — Start a new crawl\n"
+                "**`/duo resume`** *(or `/resume`)* — Resume saved crawl from SQLite checkpoint\n"
+                "**`/duo stop`** *(or `/stop`)* — Pause/stop active crawl and save checkpoint\n"
+                "**`/duo depth <N|off>`** *(or `/depth`)* — Set Max Depth limit (e.g. `/duo depth 3`)\n"
+                "**`/duo profiles <N|off>`** — Set Max Profiles limit (e.g. `/duo profiles 200`)\n"
+                "**`/duo threads <1-16>`** *(or `/threads`)* — Set parallel crawler worker threads\n"
+                "**`/duo infinite <on|off>`** — Toggle Infinite Crawl mode\n"
+                "**`/duo skip <on|off>`** — Toggle passing over already-scanned accounts\n"
+                "**`/duo mode <both|followers|following>`** — Set connections direction\n"
+                "**`/duo order <bfs|dfs|fifo|random>`** — Set queue traversal order\n"
+                "**`/duo periodic <on|off|sec> [profiles]`** — Configure periodic progress updates\n"
+                "**`/duo loglevel <off|errors|milestones|normal|verbose>`** — Change Discord log verbosity\n"
+                "**`/duo user <username>`** *(or `/user`)* — Inspect a Duolingo user profile & courses\n"
+                "**`/duo gephi`** — Push full SQLite database snapshot to Gephi on PC\n"
+                "**`/duo backfill`** — Backfill missing streaks for outer-edge frontier nodes"
             )
-            return _reply("🦉 Duolingo Crawler — Interactive Discord Commands", help_desc, color=0x1CB0F6)
+            return _reply("🦉 Duolingo Crawler — Discord `/` Slash Commands", help_desc, color=0x1CB0F6)
 
         if sub == "status":
             state_badge = "🟢 **CRAWLING ACTIVE**" if self.backend.is_crawling else "⚪ **IDLE / PAUSED**"
@@ -146,6 +164,8 @@ class DiscordCommandRouter:
                 + (f" / `{self.backend.discord.periodic_profiles}` profiles)" if self.backend.discord.periodic_profiles > 0 else ")")
                 if self.backend.discord.periodic_enabled else "`OFF`"
             )
+            cluster_telemetry = self.backend.cluster.get_telemetry()
+            total_rate_str = f"`{cluster_telemetry['total_rate_per_min']:.1f} profiles/min`"
             fields = [
                 {"name": "State", "value": state_badge, "inline": True},
                 {"name": "Start Target", "value": f"`{cfg.get('start_username')}`", "inline": True},
@@ -161,7 +181,8 @@ class DiscordCommandRouter:
                     "inline": True
                 },
                 {"name": "Total Queue Size", "value": f"**{self.backend.queue_size:,}**", "inline": True},
-                {"name": "Stop Rule", "value": self.backend._format_stop_rule_summary(), "inline": False},
+                {"name": "⚡ Total Crawl Speed", "value": total_rate_str, "inline": True},
+                {"name": "Stop Rule", "value": self.backend._format_stop_rule_summary(), "inline": True},
                 {"name": "Saved Checkpoint", "value": ckpt_str, "inline": False},
                 {
                     "name": "🗄️ Total DB Network",
@@ -174,14 +195,13 @@ class DiscordCommandRouter:
                     "inline": False
                 }
             ]
-            if self.backend.cluster.is_active():
-                cluster_info = self.backend.cluster.get_telemetry()
-                if cluster_info["workers"]:
-                    w_lines = [
-                        f"{'🟢' if w['online'] else '⚪'} **{w['node_name']}** (`{w['ip']}`): **{w['crawled']:,}** crawled (`{w['in_flight']}` active)"
-                        for w in cluster_info["workers"]
-                    ]
-                    fields.append({"name": "🌐 Tailscale Cluster Workers", "value": "\n".join(w_lines), "inline": False})
+            cluster_md = self.backend.cluster.format_cluster_speeds_markdown()
+            if cluster_md:
+                fields.append({
+                    "name": "🌐 Cluster Server Speeds (Profiles/Min)",
+                    "value": cluster_md,
+                    "inline": False
+                })
             return _reply(
                 "📊 Duolingo Crawler Live Status",
                 color=0x58CC02 if self.backend.is_crawling else 0x64748B,

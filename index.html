@@ -346,7 +346,7 @@
     </section>
 
     <!-- =============================================================== -->
-    <!-- TAB 2: USER PROFILE VIEWER PAGE (Plugin: profile_viewer.py)     -->
+    <!-- TAB 2: USER PROFILE VIEWER PAGE                                 -->
     <!-- =============================================================== -->
     <section id="page-viewer" class="hidden space-y-5">
 
@@ -534,7 +534,7 @@
             <input id="plugin_discord_enabled" type="checkbox" checked onchange="togglePlugin('discord', this.checked)" class="accent-indigo-400 w-4 h-4 mt-0.5" />
             <div>
               <div class="font-bold text-indigo-300">💬 Discord Webhook & 2-Way Bot <span class="text-[10px] font-mono text-slate-500">(discord_integration.py)</span></div>
-              <p class="text-slate-400 mt-0.5">Rich Embed notifications, periodic progress bars, and interactive <code>!duo</code> commands.</p>
+              <p class="text-slate-400 mt-0.5">Rich Embed notifications, periodic progress bars, and native Discord <code>/duo</code> slash commands.</p>
             </div>
           </label>
 
@@ -542,7 +542,7 @@
           <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-emerald-500/40 transition">
             <input id="plugin_viewer_enabled" type="checkbox" checked onchange="togglePlugin('viewer', this.checked)" class="accent-emerald-400 w-4 h-4 mt-0.5" />
             <div>
-              <div class="font-bold text-emerald-300">👤 User Profile Viewer Tab <span class="text-[10px] font-mono text-slate-500">(profile_viewer.py)</span></div>
+              <div class="font-bold text-emerald-300">👤 User Profile Viewer Tab <span class="text-[10px] font-mono text-slate-500">(duolingo_client.py)</span></div>
               <p class="text-slate-400 mt-0.5">Interactive profile inspector tab with courses (Chess/Math/Music) and clickable friends.</p>
             </div>
           </label>
@@ -551,7 +551,7 @@
           <label class="flex items-start gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-purple-500/40 transition sm:col-span-2">
             <input id="plugin_exports_enabled" type="checkbox" checked onchange="togglePlugin('exports', this.checked)" class="accent-purple-400 w-4 h-4 mt-0.5" />
             <div>
-              <div class="font-bold text-purple-300">📦 Graph & CSV File Exports <span class="text-[10px] font-mono text-slate-500">(exporters.py)</span></div>
+              <div class="font-bold text-purple-300">📦 Graph & CSV File Exports <span class="text-[10px] font-mono text-slate-500">(.GEXF, .GraphML, .CSV, .HTML)</span></div>
               <p class="text-slate-400 mt-0.5">1-click browser downloads for Gephi .GEXF, Cytoscape .GraphML, Edge .CSV, and interactive HTML maps.</p>
             </div>
           </label>
@@ -808,10 +808,20 @@
         </div>
 
         <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-          <div class="text-xs font-bold text-emerald-400 uppercase">B. Two-Way Interactive Commands in Discord</div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs font-bold text-emerald-400 uppercase">B. Native Discord <code>/</code> Slash Commands & Two-Way Control</div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="syncDiscordSlashCommands()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600/25 hover:bg-sky-600/40 text-sky-300 border border-sky-500/40">
+                ⚡ Register / Slash Commands
+              </button>
+              <button onclick="openDiscordBotInvite()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40">
+                🔗 Open Bot Invite Link (Fixes "Invalid Scope")
+              </button>
+            </div>
+          </div>
           <label class="flex items-center gap-2.5 cursor-pointer text-sm text-emerald-300 font-semibold">
             <input id="discord_commands_enabled" type="checkbox" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
-            <span>🤖 Listen for Interactive Commands in Discord Channel</span>
+            <span>🤖 Enable Native Discord <code>/duo</code> Slash Commands & Channel Listener</span>
           </label>
 
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
@@ -826,16 +836,16 @@
                 class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-mono" />
             </div>
             <div class="sm:col-span-2">
-              <label class="block text-xs font-medium text-slate-400 mb-1">Prefix</label>
-              <input id="discord_command_prefix" type="text" onchange="saveSettings()" placeholder="!duo"
+              <label class="block text-xs font-medium text-slate-400 mb-1">Command</label>
+              <input id="discord_command_prefix" type="text" onchange="saveSettings()" placeholder="/duo"
                 class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm font-mono" />
             </div>
           </div>
 
           <div class="pt-2">
-            <label class="block text-xs font-medium text-slate-400 mb-1">Test / Run a Discord Command Now:</label>
+            <label class="block text-xs font-medium text-slate-400 mb-1">Test / Run a Slash Command Now:</label>
             <div class="flex gap-2">
-              <input id="discord-test-cmd-input" type="text" value="!duo status"
+              <input id="discord-test-cmd-input" type="text" value="/duo status"
                 onkeydown="if(event.key==='Enter') runDiscordCommandFromWeb()"
                 class="flex-1 px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono" />
               <button onclick="runDiscordCommandFromWeb()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40">
@@ -850,9 +860,6 @@
   </main>
 
   <script>
-    // =========================================================================
-    // FRONTEND MODULE 1: STATE & INITIALIZATION
-    // =========================================================================
     let logCursor = 0;
     let logBuffer = [];
     const MAX_BROWSER_LOG_LINES = 2500;
@@ -885,9 +892,6 @@
       }
     });
 
-    // =========================================================================
-    // FRONTEND MODULE 2: MODULAR PLUGINS CONTROLLER
-    // =========================================================================
     async function togglePlugin(pluginId, enabled) {
       const res = await fetch("/api/plugins/toggle", {
         method: "POST",
@@ -914,7 +918,7 @@
       document.getElementById("plugin_viewer_enabled").checked = viewerOn;
       document.getElementById("plugin_exports_enabled").checked = exportsOn;
 
-      // 1. Cluster UI elements (cluster.py)
+      // 1. Cluster UI elements
       document.getElementById("scraper_cluster_mode").classList.toggle("hidden", !clusterOn);
       document.getElementById("role-badge").classList.toggle("hidden", !clusterOn);
       document.getElementById("settings-card-cluster").classList.toggle("hidden", !clusterOn);
@@ -926,26 +930,23 @@
         updateClusterRoleUI(cfg.cluster_mode || "primary");
       }
 
-      // 2. Gephi UI elements (gephi.py)
+      // 2. Gephi UI elements
       document.getElementById("gephi-live-toggle-row").classList.toggle("hidden", !gephiOn);
       document.getElementById("btn-push-gephi").classList.toggle("hidden", !gephiOn);
       document.getElementById("settings-card-gephi").classList.toggle("hidden", !gephiOn);
 
-      // 3. Discord UI elements (discord_integration.py)
+      // 3. Discord UI elements
       document.getElementById("discord-quick-row").classList.toggle("hidden", !discordOn);
       document.getElementById("settings-card-discord").classList.toggle("hidden", !discordOn);
       document.getElementById("quick-integrations-box").classList.toggle("hidden", !gephiOn && !discordOn);
 
-      // 4. User Profile Viewer Tab (profile_viewer.py)
+      // 4. User Profile Viewer Tab
       document.getElementById("tab-btn-viewer").classList.toggle("hidden", !viewerOn);
 
-      // 5. File Exports Grid (exporters.py)
+      // 5. File Exports Grid
       document.getElementById("export-buttons-grid").classList.toggle("hidden", !exportsOn);
     }
 
-    // =========================================================================
-    // FRONTEND MODULE 3: ACTIVITY TERMINAL & UI SHELL
-    // =========================================================================
     function renderLogBuffer() {
       const term = document.getElementById("log-terminal");
       const newestTop = document.getElementById("log-newest-top").checked;
@@ -977,6 +978,26 @@
         term.scrollTop = 0;
       } else {
         term.scrollTop = term.scrollHeight;
+      }
+    }
+
+    function copyGephiPullUrl() {
+      const pullInput = document.getElementById("gephi-pull-url");
+      navigator.clipboard.writeText(pullInput.value);
+      showToast("Copied Home Server Gephi Stream URL!", "success");
+    }
+
+    async function detectMyPcIp() {
+      try {
+        const res = await fetch("/api/client-ip");
+        const data = await res.json();
+        if (data.ip) {
+          document.getElementById("gephi_host").value = data.ip;
+          await saveSettings(false);
+          showToast(`Detected your PC's IP: ${data.ip}`, "success");
+        }
+      } catch (e) {
+        showToast("Could not detect client IP.", "error");
       }
     }
 
@@ -1026,27 +1047,24 @@
       });
     }
 
-    // =========================================================================
-    // FRONTEND MODULE 4: SETTINGS & PLUGIN CONTROLS
-    // =========================================================================
-    function copyGephiPullUrl() {
-      const pullInput = document.getElementById("gephi-pull-url");
-      navigator.clipboard.writeText(pullInput.value);
-      showToast("Copied Home Server Gephi Stream URL!", "success");
+    function switchViewerSubtab(sub) {
+      ["overview", "courses", "raw"].forEach(s => {
+        document.getElementById(`subtab-${s}`).classList.toggle("hidden", s !== sub);
+        const btn = document.getElementById(`subtab-btn-${s}`);
+        btn.className = s === sub
+          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white"
+          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
+      });
     }
 
-    async function detectMyPcIp() {
-      try {
-        const res = await fetch("/api/client-ip");
-        const data = await res.json();
-        if (data.ip) {
-          document.getElementById("gephi_host").value = data.ip;
-          await saveSettings(false);
-          showToast(`Detected your PC's IP: ${data.ip}`, "success");
-        }
-      } catch (e) {
-        showToast("Could not detect client IP.", "error");
-      }
+    function switchFriendsTab(kind) {
+      ["following", "followers"].forEach(k => {
+        document.getElementById(`ftab-${k}`).classList.toggle("hidden", k !== kind);
+        const btn = document.getElementById(`ftab-btn-${k}`);
+        btn.className = k === kind
+          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white"
+          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
+      });
     }
 
     function toggleJwtVisibility() {
@@ -1142,6 +1160,39 @@
         const el = document.getElementById(id);
         if (el) el.type = el.type === "password" ? "text" : "password";
       });
+    }
+
+    function openDiscordBotInvite() {
+      let rawToken = (document.getElementById("discord_bot_token").value || "").trim();
+      if (rawToken.toLowerCase().startsWith("bot ")) {
+        rawToken = rawToken.slice(4).trim();
+      }
+      if (!rawToken || !rawToken.includes(".")) {
+        showToast("Paste your Discord Bot Token in the box below first, then click 'Open Bot Invite Link'.", "error");
+        return;
+      }
+      try {
+        let b64 = rawToken.split(".")[0].replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4 !== 0) b64 += "=";
+        const clientId = atob(b64).trim();
+        if (!/^\d+$/.test(clientId)) {
+          throw new Error("Could not decode numeric Application ID from token.");
+        }
+        const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=84992&integration_type=0&scope=bot%20applications.commands`;
+        window.open(inviteUrl, "_blank", "noopener,noreferrer");
+        document.getElementById("discord-status-note").textContent = `Opened Bot Invite URL for Application ID ${clientId}`;
+        showToast("Opened Discord Bot Invite link in a new tab!", "success");
+      } catch (e) {
+        showToast("Invalid Bot Token format — copy your token from Discord Developer Portal -> Bot -> Reset Token.", "error");
+      }
+    }
+
+    async function syncDiscordSlashCommands() {
+      await saveSettings(false);
+      const res = await fetch("/api/discord/sync-commands", { method: "POST" });
+      const data = await res.json();
+      document.getElementById("discord-status-note").textContent = data.message;
+      showToast(data.message, data.ok ? "success" : "error");
     }
 
     async function testDiscordWebhook() {
@@ -1246,7 +1297,7 @@
       document.getElementById("discord_commands_enabled").checked = !!cfg.discord_commands_enabled;
       document.getElementById("discord_bot_token").value = cfg.discord_bot_token || "";
       document.getElementById("discord_channel_id").value = cfg.discord_channel_id || "";
-      document.getElementById("discord_command_prefix").value = cfg.discord_command_prefix || "!duo";
+      document.getElementById("discord_command_prefix").value = cfg.discord_command_prefix || "/duo";
 
       const cMode = cfg.cluster_mode || "primary";
       document.getElementById("cluster_mode").value = cMode;
@@ -1302,7 +1353,7 @@
         discord_commands_enabled: document.getElementById("discord_commands_enabled").checked,
         discord_bot_token: document.getElementById("discord_bot_token").value.trim(),
         discord_channel_id: document.getElementById("discord_channel_id").value.trim(),
-        discord_command_prefix: document.getElementById("discord_command_prefix").value.trim() || "!duo",
+        discord_command_prefix: document.getElementById("discord_command_prefix").value.trim() || "/duo",
         cluster_mode: document.getElementById("cluster_mode").value,
         cluster_primary_url: document.getElementById("cluster_primary_url").value.trim(),
         cluster_node_name: document.getElementById("cluster_node_name").value.trim() || "Tailscale-Node-2",
@@ -1334,9 +1385,6 @@
       }
     }
 
-    // =========================================================================
-    // FRONTEND MODULE 5: CRAWLER & GEPHI ACTIONS
-    // =========================================================================
     async function startCrawl() {
       await saveSettings(false);
       document.getElementById("log-auto-follow").checked = true;
@@ -1407,29 +1455,6 @@
       const data = await res.json();
       document.getElementById("gephi-status-note").textContent = data.message;
       showToast(data.message, data.ok ? "success" : "error");
-    }
-
-    // =========================================================================
-    // FRONTEND MODULE 6: USER PROFILE VIEWER CONTROLLER
-    // =========================================================================
-    function switchViewerSubtab(sub) {
-      ["overview", "courses", "raw"].forEach(s => {
-        document.getElementById(`subtab-${s}`).classList.toggle("hidden", s !== sub);
-        const btn = document.getElementById(`subtab-btn-${s}`);
-        btn.className = s === sub
-          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-sky-500 text-white"
-          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
-      });
-    }
-
-    function switchFriendsTab(kind) {
-      ["following", "followers"].forEach(k => {
-        document.getElementById(`ftab-${k}`).classList.toggle("hidden", k !== kind);
-        const btn = document.getElementById(`ftab-btn-${k}`);
-        btn.className = k === kind
-          ? "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 text-white"
-          : "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:text-white";
-      });
     }
 
     function searchViewerProfile() {
@@ -1587,9 +1612,6 @@
         .replace(/"/g, "&quot;");
     }
 
-    // =========================================================================
-    // FRONTEND MODULE 7: LIVE TELEMETRY & LOG POLLING LOOP
-    // =========================================================================
     async function pollStatus() {
       try {
         const res = await fetch(`/api/status?since=${logCursor}`);
@@ -1612,12 +1634,16 @@
         const clusterOn = document.getElementById("plugin_cluster_enabled").checked;
         if (clusterOn && data.cluster && data.cluster.workers && data.cluster.workers.length > 0) {
           document.getElementById("cluster-workers-card").classList.remove("hidden");
-          document.getElementById("cluster-in-flight-badge").textContent = `${data.cluster.leased_in_flight} in-flight`;
+          const totalRate = (data.cluster.total_rate_per_min ?? 0).toFixed(1);
+          document.getElementById("cluster-in-flight-badge").textContent = `${totalRate} prof/min total • ${data.cluster.leased_in_flight} in-flight`;
           const listEl = document.getElementById("cluster-workers-list");
-          listEl.innerHTML = data.cluster.workers.map(w => {
+          const primaryRow = `<div class="flex justify-between"><span>👑 <strong>${escapeHtml(data.cluster.node_name || "Primary")}</strong> (Primary)</span><span class="text-sky-300 font-bold">${data.cluster.primary_crawled ?? 0} crawled • ${(data.cluster.primary_rate_per_min ?? 0).toFixed(1)}/min</span></div>`;
+          const workerRows = data.cluster.workers.map(w => {
             const dot = w.online ? "🟢" : "⚪";
-            return `<div class="flex justify-between"><span>${dot} <strong>${escapeHtml(w.node_name)}</strong> (${escapeHtml(w.ip)})</span><span class="text-emerald-400 font-bold">${w.crawled} crawled (${w.in_flight} active)</span></div>`;
+            const wRate = (w.rate_per_min ?? 0).toFixed(1);
+            return `<div class="flex justify-between"><span>${dot} <strong>${escapeHtml(w.node_name)}</strong> (${escapeHtml(w.ip)})</span><span class="text-emerald-400 font-bold">${w.crawled} crawled • ${wRate}/min (${w.in_flight} active)</span></div>`;
           }).join("");
+          listEl.innerHTML = primaryRow + workerRows;
         } else {
           document.getElementById("cluster-workers-card").classList.add("hidden");
         }

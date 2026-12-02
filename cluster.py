@@ -45,9 +45,12 @@ class ClusterManager:
         return (self.backend.settings.get("cluster_mode") or "primary").strip().lower()
 
     def clear_leases(self):
-        """Clears all in-flight leases when starting a fresh crawl."""
+        """Clears all in-flight leases and resets per-run worker counters when starting a crawl."""
         with self.lock:
             self.cluster_leases.clear()
+            for info in self.cluster_workers.values():
+                info["crawled"] = 0
+                info["started_at"] = None
 
     def in_flight_count(self):
         """Returns the number of profiles currently leased to remote Tailscale worker nodes."""
@@ -79,18 +82,28 @@ class ClusterManager:
             self.backend.log(f"[🌐 Cluster] Reclaimed timed-out lease for '{uname}' (Depth {depth}) from worker '{wname}'.")
 
     def get_telemetry(self):
-        """Returns live telemetry for connected Tailscale worker nodes."""
+        """Returns live telemetry and per-server profiles/minute rates for the Primary Server and all Tailscale Worker Nodes."""
+        now = time.time()
+        crawl_start = self.backend._crawl_start_ts or now
+        total_elapsed = max(1.0, now - crawl_start) if self.backend.is_crawling or self.backend._crawl_start_ts else 1.0
+        total_crawled = int(self.backend.crawled_this_run or 0)
+        total_rate = (total_crawled / total_elapsed) * 60.0 if self.backend._crawl_start_ts else 0.0
+        primary_name = self.backend.settings.get("cluster_node_name") or "Primary-Server"
+
         if not self.is_active():
             return {
                 "enabled": False,
                 "mode": "primary",
-                "node_name": self.backend.settings.get("cluster_node_name", "Primary"),
+                "node_name": primary_name,
                 "leased_in_flight": 0,
+                "primary_crawled": total_crawled,
+                "primary_rate_per_min": round(total_rate, 1),
+                "total_rate_per_min": round(total_rate, 1),
                 "workers": []
             }
 
-        now = time.time()
         workers_list = []
+        workers_total_crawled = 0
         with self.lock:
             in_flight_by_worker = {}
             for _low, (_u, _d, wname, _ts) in self.cluster_leases.items():
@@ -98,22 +111,61 @@ class ClusterManager:
 
             for wname, info in self.cluster_workers.items():
                 age = int(now - info.get("last_seen", 0))
+                w_crawled = int(info.get("crawled", 0))
+                workers_total_crawled += w_crawled
+                w_start = info.get("started_at") or crawl_start
+                # If crawling is active, measure against current time; if paused, measure up to last_seen
+                end_ts = now if self.backend.is_crawling else max(w_start + 1.0, info.get("last_seen", now))
+                w_elapsed = max(1.0, end_ts - w_start)
+                w_rate = (w_crawled / w_elapsed) * 60.0 if w_crawled > 0 else 0.0
+
                 workers_list.append({
                     "node_name": wname,
                     "ip": info.get("ip", ""),
-                    "crawled": info.get("crawled", 0),
+                    "crawled": w_crawled,
+                    "rate_per_min": round(w_rate, 1),
                     "in_flight": in_flight_by_worker.get(wname, 0),
                     "last_seen_sec_ago": age,
                     "online": age < 30
                 })
 
+        primary_crawled = max(0, total_crawled - workers_total_crawled)
+        primary_rate = (primary_crawled / total_elapsed) * 60.0 if (self.backend._crawl_start_ts and primary_crawled > 0) else 0.0
+
         return {
             "enabled": True,
             "mode": self.get_effective_mode(),
-            "node_name": self.backend.settings.get("cluster_node_name", "Node"),
+            "node_name": primary_name,
             "leased_in_flight": len(self.cluster_leases),
+            "primary_crawled": primary_crawled,
+            "primary_rate_per_min": round(primary_rate, 1),
+            "total_rate_per_min": round(total_rate, 1),
             "workers": workers_list
         }
+
+    def format_cluster_speeds_markdown(self):
+        """
+        Builds a formatted Discord Markdown summary of profiles/min for each server
+        in the cluster (Primary Coordinator + every Tailscale Worker Node).
+        Returns None if the cluster plugin is disabled or no worker nodes exist.
+        """
+        if not self.is_active():
+            return None
+        telemetry = self.get_telemetry()
+        workers = telemetry.get("workers") or []
+        if not workers:
+            return None
+
+        lines = [
+            f"👑 **{telemetry['node_name']}** *(Primary)*: **{telemetry['primary_crawled']:,}** crawled • `{telemetry['primary_rate_per_min']:.1f} profiles/min`"
+        ]
+        for w in workers:
+            dot = "🟢" if w["online"] else "⚪"
+            lines.append(
+                f"{dot} **{w['node_name']}** (`{w['ip']}`): **{w['crawled']:,}** crawled • "
+                f"`{w['rate_per_min']:.1f} profiles/min` (`{w['in_flight']}` active)"
+            )
+        return "\n".join(lines)
 
     def lease_batch(self, payload, client_ip=""):
         """
@@ -136,10 +188,12 @@ class ClusterManager:
 
         with self.lock:
             w_entry = self.cluster_workers.setdefault(
-                worker_name, {"ip": client_ip, "last_seen": time.time(), "crawled": 0}
+                worker_name, {"ip": client_ip, "last_seen": time.time(), "crawled": 0, "started_at": time.time()}
             )
             w_entry["ip"] = client_ip
             w_entry["last_seen"] = time.time()
+            if w_entry.get("started_at") is None:
+                w_entry["started_at"] = time.time()
 
         self.reclaim_expired_leases()
 
@@ -264,10 +318,12 @@ class ClusterManager:
             with self.lock:
                 self.cluster_leases.pop(low_user, None)
                 w_entry = self.cluster_workers.setdefault(
-                    worker_name, {"ip": client_ip, "last_seen": time.time(), "crawled": 0}
+                    worker_name, {"ip": client_ip, "last_seen": time.time(), "crawled": 0, "started_at": time.time()}
                 )
                 w_entry["ip"] = client_ip
                 w_entry["last_seen"] = time.time()
+                if w_entry.get("started_at") is None:
+                    w_entry["started_at"] = time.time()
 
             if not self.backend.is_crawling or self.backend.active_crawl_q is None:
                 continue

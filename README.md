@@ -6,7 +6,7 @@
 
 ---
 
-A self-hosted, Dockerized **Duolingo follower/following network crawler**, **interactive profile explorer**, **Gephi graph streamer**, **two-way Discord bot/webhook controller**, and **Tailscale multi-computer distributed crawler** with a built-in Web UI and toggleable **Modular Plugin Architecture**.
+A self-hosted, Dockerized **Duolingo follower/following network crawler**, **interactive profile explorer**, **Gephi graph streamer**, **two-way Discord `/` Slash Command bot/webhook controller**, and **Tailscale multi-computer distributed crawler** with a built-in Web UI and toggleable **Modular Plugin Architecture**.
 
 Whether you want to map out how your Duolingo friends are connected, visualize massive language-learning clusters in **Gephi**, inspect user profiles (including **Chess**, **Math**, and **Music** courses), or combine 2+ computers over **Tailscale** into a distributed crawler cluster, this tool handles it out of the box.
 
@@ -17,7 +17,7 @@ Whether you want to map out how your Duolingo friends are connected, visualize m
 * **🕷️ Fast, Multi-Threaded & Resumable Graph Scraper ($O(1)$ Bucketed Queue)**
   * **⚡ Parallel Multi-Threaded Crawling (1–16 Workers per Computer)**: Inspects multiple Duolingo profiles concurrently using a sliding-window thread pool, persistent HTTP keep-alive connection pooling, parallel V2 + friends API fetching, and bulk `executemany` SQLite writes.
   * **🗄️ Instant Web UI Startup & Non-Blocking SQLite Cache Warmup**: Opens port `8000` immediately and streams lightweight user index flags from SQLite in `25,000`-row chunks in the background (evaluating JSON flags in C so `0 bytes` of raw profile blobs are copied into Python RAM), plus $O(1)$ incremental row counters.
-  * **🌐 Built-In Tailscale Multi-Computer Cluster Mode (`cluster.py`)**: Run the container on 2 (or more) computers over Tailscale at the same time! Computer 1 acts as the **Primary Coordinator Server** (holding the master SQLite database and $O(1)$ queue), while Computer 2 connects as a **Tailscale Worker Node** that leases batches of unvisited profiles, crawls Duolingo in parallel, and commits all results back to Computer 1.
+  * **🌐 Built-In Tailscale Multi-Computer Cluster Mode (`cluster.py`)**: Run the container on 2 (or more) computers over Tailscale at the same time! Computer 1 acts as the **Primary Coordinator Server** (holding the master SQLite database and $O(1)$ queue), while Computer 2 connects as a **Tailscale Worker Node** that leases batches of unvisited profiles, crawls Duolingo in parallel, and commits all results back to Computer 1. Reports per-server `profiles/min` crawl speeds for every machine in the cluster.
   * **4 Traversal Modes (`crawl_queue.py`)**:
     * **Lowest Depth First (BFS)**: Strictly finishes all profiles at Depth 1 before moving to Depth 2, Depth 2 before Depth 3, etc.
     * **Deepest First (DFS)**: Follows a single chain of connections as deep as possible before backtracking.
@@ -26,7 +26,7 @@ Whether you want to map out how your Duolingo friends are connected, visualize m
   * **Flexible Stop Rules**: Stop by **Max Depth**, **Max Profiles**, **Both** (whichever hits first), or toggle **♾️ Infinite Crawl**.
   * **⏭️ Smart Cached Pass-Over**: Instantly passes over already-scanned accounts in milliseconds using cached SQLite connections—making it effortless to expand an existing crawl from Depth 2 $\rightarrow$ Depth 3+ without re-querying Duolingo's API.
   * **⏯️ Persistent SQLite Checkpoints**: Stop or pause a crawl anytime (or restart the Docker container) and click **Resume Crawl** to pick up right where you left off.
-  * **🎯 Live Telemetry**: Tracks profiles crawled, current depth, **Current Depth Queue** (`Depth X Queue`), total queue size, connected Tailscale worker nodes, and total database users/follow arrows in real time.
+  * **🎯 Live Telemetry**: Tracks profiles crawled, current depth, **Current Depth Queue** (`Depth X Queue`), total queue size, connected Tailscale worker nodes with per-server `profiles/min`, and total database users/follow arrows in real time.
 
 * **🧩 Modular Plugin System (`plugins.py`)**
   * Toggle optional features **ON** or **OFF** live from **`⚙️ Settings` $\rightarrow$ `🧩 Modular Plugins Manager`** (or via Docker environment variables).
@@ -43,10 +43,10 @@ Whether you want to map out how your Duolingo friends are connected, visualize m
   * **⚡ Backfill Missing Streaks (`backfill.py`)**: Fetch full profile and streak data for outer-edge frontier nodes without expanding the graph further.
   * **1-Click Exports**: Download `.GEXF` (Gephi), `.GraphML` (Cytoscape / yEd), `.CSV` (edge list), or a standalone interactive `.HTML` network map right from your browser.
 
-* **💬 Discord Rich Embeds, Periodic Progress Updates & 2-Way Bot Commands (`discord_integration.py` & `discord_commands.py`)**
+* **💬 Discord Rich Embeds, Periodic Progress Updates & Native `/` Slash Commands (`discord_integration.py` & `discord_commands.py`)**
   * Streams color-coded **Discord Rich Embeds** for crawl starts, pauses, depth layer completions, batched profile inspections, and errors across 5 verbosity levels (`off`, `errors`, `milestones`, `normal`, `verbose`).
-  * **⏱️ Periodic Progress Updates**: Posts automatic progress bar embeds with crawl speed (`profiles/min`), current depth queue, and database totals every $X$ seconds or every $Y$ profiles.
-  * **🤖 Two-Way Discord Control**: Start, pause, resume, adjust worker threads, expand max depth, change log levels, and look up Duolingo profiles directly from a Discord channel (`!duo help`) with zero router port-forwarding required.
+  * **⏱️ Periodic Progress Updates**: Posts automatic progress bar embeds with crawl speed (`profiles/min` total and per Tailscale cluster server), current depth queue, and database totals every $X$ seconds or every $Y$ profiles.
+  * **🤖 Native Discord `/` Slash Commands**: Automatically registers `/duo` (with 17 subcommands + autocomplete menus) and shortcut slash commands (`/status`, `/start`, `/resume`, `/stop`, `/user`, `/depth`, `/threads`) in your Discord server with zero router port-forwarding required.
 
 ---
 
@@ -57,16 +57,16 @@ Every subsystem and optional plugin lives in its own dedicated module:
 | File | Role / Subsystem |
 | :--- | :--- |
 | `duolingo_crawler.py` | **Core Controller & Entry Point** — Orchestrates the sliding-window multi-threaded crawler loop and wires all modules together. |
-| `web_server.py` | **HTTP Web Server & REST Router** — Serves `index.html` and routes `/api/*` requests while enforcing active plugin permissions. |
+| `web_server.py` | **HTTP Web Server & REST Router** — Serves `index.html`, logs HTTP access events to `docker logs`, and routes `/api/*` requests. |
 | `plugins.py` | **Modular Plugin Registry** — Manages live ON/OFF toggling and `DUO_PLUGIN_*` environment variable overrides for optional plugins. |
-| `settings.py` | **Persistent Settings Manager** — Loads, saves, and automatically migrates `duolingo_crawler_settings.json` (Schema v12). |
+| `settings.py` | **Persistent Settings Manager** — Loads, saves, and automatically migrates `duolingo_crawler_settings.json` (Schema v13). |
 | `database.py` | **SQLite WAL Database Manager** — Thread-safe SQLite manager with 256MB RAM cache, non-blocking background cache warmup, and $O(1)$ row counters. |
 | `crawl_queue.py` | **$O(1)$ Depth-Bucketed Crawl Queue** — Hash-bucketed queue for instant $O(1)$ enqueueing, depth promotion, BFS/DFS/FIFO/Random popping, and depth counters. |
 | `duolingo_client.py` | **Duolingo API & Simulation Client** — Pooled keep-alive HTTP client with concurrent V1 + V2 (Chess/Math/Music) profile and friend-list fetching. |
-| `cluster.py` | **🌐 Plugin: Tailscale Distributed Cluster** — Coordinator lease/submit APIs and Worker Node loop for multi-computer crawling over Tailscale. |
+| `cluster.py` | **🌐 Plugin: Tailscale Distributed Cluster** — Coordinator lease/submit APIs, per-server `profiles/min` speed tracking, and Worker Node loop. |
 | `gephi.py` | **🕸️ Plugin: Gephi Graph Streamer** — Live and on-demand Gephi Master Server push + `/api/gephi/stream` pull stream builder. |
-| `discord_integration.py` | **💬 Plugin: Discord Webhook & Poller** — Rate-limited outgoing Rich Embed queue, activity log batcher, periodic timer, and channel poller. |
-| `discord_commands.py` | **💬 Plugin: Discord Command Router** — Parses and executes interactive `!duo` commands and builds visual progress bar embeds. |
+| `discord_integration.py` | **💬 Plugin: Discord Webhook & Slash Gateway** — Rate-limited Rich Embed queue, native `/` Slash Command registrar, and Gateway WebSocket interaction listener. |
+| `discord_commands.py` | **💬 Plugin: Discord Command Router** — Parses and executes `/duo` slash commands and builds visual progress bar embeds. |
 | `profile_viewer.py` | **👤 Plugin: User Profile Viewer** — Interactive profile lookup, course normalizer, and friend-card formatter for the Profile Viewer tab. |
 | `exporters.py` | **📦 Plugin: Graph & CSV Exporters** — Generates `.GEXF`, `.GraphML`, `.CSV`, and standalone `.HTML` network visualizations via NetworkX. |
 | `backfill.py` | **Frontier Streak Backfill Manager** — Background job that backfills full profile and streak data for outer-edge frontier nodes. |
@@ -109,16 +109,11 @@ You can run the Docker container on **2 (or more) computers at the same time** o
    * Click **`🔌 Test`** to verify the Tailscale link, then click **`▶ Start Worker Node`**.
 3. **How They Coordinate Automatically**:
    * Computer 2 automatically inherits your JWT token from Computer 1, leases batches of unvisited profiles from Computer 1's active depth queue, crawls Duolingo concurrently using its own threads, and sends the results back over Tailscale to Computer 1's SQLite database.
-   * On Computer 1's **🕷️ Scraper** tab (and in Discord `!duo status`), a live **🌐 Connected Tailscale Worker Nodes** box will appear showing each computer's name, Tailscale IP, active in-flight leases, and total profiles crawled.
-   * If Computer 2 is closed or disconnected mid-crawl, Computer 1 automatically reclaims any unfinished leased profiles after 90 seconds so zero profiles are ever lost.
+   * On Computer 1's **🕷️ Scraper** tab (and in Discord `/duo status` and periodic progress embeds), a live **🌐 Cluster Server Speeds (Profiles/Min)** section displays each computer's name, Tailscale IP, active in-flight leases, `profiles/min` rate, and total profiles crawled.
 
 ---
 
 ## 🚀 Quick Start (Docker Compose)
-
-### Option 1: Run the Pre-Built Image from GitHub Container Registry (`ghcr.io`)
-
-This repository includes a GitHub Actions workflow (`.github/workflows/docker-publish.yml`) that automatically builds `linux/amd64` and `linux/arm64` Docker images on every push to `main`.
 
 Create a `docker-compose.yml` file anywhere on your server:
 
@@ -144,20 +139,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Open your browser and visit `http://localhost:8000` (or `http://<YOUR-TAILSCALE-IP>:8000`). All persistent data—including your SQLite database (`duolingo_network.db`), resumable crawl checkpoints, and configuration (`duolingo_crawler_settings.json`)—is stored inside `./data/`.
-
-### Option 2: Build & Run from Source
-
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/<YOUR-GITHUB-USERNAME>/<YOUR-REPO-NAME>.git
-   cd <YOUR-REPO-NAME>
-   ```
-2. Build and start the container:
-   ```bash
-   docker build -t duo-crawler .
-   docker run -d -p 8000:8000 -v $(pwd)/data:/data --name duo-crawler duo-crawler
-   ```
+Open your browser and visit `http://localhost:8000` (or `http://<YOUR-TAILSCALE-IP>:8000`).
 
 ---
 
@@ -172,51 +154,66 @@ Duolingo requires a logged-in session token to view follower and following lists
 
 ---
 
-## 🕸️ Viewing the Graph in Gephi
+## 🤖 How to Set Up Discord Webhooks & Native `/` Slash Commands
 
-Requires the free **Graph Streaming** plugin in Gephi (**Tools $\rightarrow$ Plugins $\rightarrow$ Available Plugins $\rightarrow$ Graph Streaming**).
+You can use **Outgoing Webhooks alone** (for 1-way Rich Embed status updates and periodic progress bars), or add a **Discord Bot** so you can use native **`/duo` Slash Commands** with autocomplete directly inside your Discord server.
 
-Whenever you want to inspect your network on your desktop PC, choose any of these 3 methods:
+### Part A: Outgoing Discord Webhook (Takes 30 Seconds)
+1. In your Discord server, click the **⚙️ Edit Channel** gear icon next to the text channel where you want crawler updates posted.
+2. Click **Integrations** $\rightarrow$ **Webhooks** $\rightarrow$ **New Webhook**.
+3. Give it a name (e.g., `Duolingo Crawler`), click **Copy Webhook URL**, and paste it into **`⚙️ Settings` $\rightarrow$ Section 5A (`Discord Channel Webhook URL`)** in the crawler Web UI.
+4. Check **`💬 Enable Outgoing Discord Webhook Rich Embeds`** and click **`📨 Send Test Webhook to Discord`**.
 
-### Method A: Connect Gephi to the Server's Pull Stream (Works Over LAN or Tailscale!)
-1. Open Gephi on your PC and create a **New Project**.
-2. In the lower-left **Streaming** tab, expand **Client** and double-click **Client** (or click **`+`**):
-   * **Source URL:** `http://<TAILSCALE-OR-LAN-IP>:8000/api/gephi/stream`
-   * **Stream Type:** `JSON`
-3. Click **OK** — Gephi will immediately pull every user node, streak, total XP, learning language, and directed follow arrow.
+### Part B: Creating & Adding the Native `/` Slash Command Bot
+Because the crawler connects outbound to Discord's Gateway WebSocket from inside your container, **you do not need to open or port-forward any ports on your router**.
 
-### Method B: 1-Click `.GEXF` File Download
-1. Click **`🌐 .GEXF`** on the **`🕷️ Scraper`** tab in your browser.
-2. Open the downloaded `duolingo_network.gexf` file in Gephi via **File $\rightarrow$ Open**.
-
-### Method C: Push Live or On-Demand to Gephi's Master Server
-1. In Gephi on your PC, go to **Streaming $\rightarrow$ Master Server**, right-click **Master Server**, and click **Start**.
-2. In the crawler Web UI (**`⚙️ Settings`**), click **`📍 Use My PC's IP`** to auto-detect your PC's Tailscale/LAN IP address.
-3. Click **`🔌 Test Connection to PC`**, then click **`📤 Push Entire DB to Gephi Now`** (or check **🔴 Live Push to PC's Gephi While Crawling**).
+1. **Create the Bot Application**:
+   * Open the [Discord Developer Portal](https://discord.com/developers/applications) and log in.
+   * Click **New Application** (top right), name it `Duolingo Crawler`, and click **Create**.
+2. **Fix Discord's "Invalid Scope" Setting in the `Installation` Tab**:
+   * In the left sidebar of the Discord Developer Portal, click **Installation**.
+   * Under **Installation Contexts**, **UNCHECK `User Install`** and make sure **only `Guild Install`** is checked.
+   * Click **Save Changes** at the bottom.
+3. **Copy Your Bot Token**:
+   * In the left sidebar, click **Bot**.
+   * Scroll to the **Token** section, click **Reset Token** (or **Copy**), and copy your **Bot Token**.
+   * Paste this token into **`⚙️ Settings` $\rightarrow$ Section 5B (`Discord Bot Token`)** in your crawler Web UI.
+4. **Invite the Bot to Your Discord Server**:
+   * After pasting your Bot Token into **`⚙️ Settings` $\rightarrow$ Section 5B**, click the **`🔗 Open Bot Invite Link`** button! It automatically decodes your Bot's Application ID and opens the exact invite URL with `bot` and `applications.commands` scopes:
+     ```text
+     https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&permissions=84992&integration_type=0&scope=bot%20applications.commands
+     ```
+   * Select your Discord server and click **Authorize**.
+5. **Copy Your Discord Channel ID & Sync `/` Slash Commands**:
+   * In Discord, go to **User Settings (⚙️) $\rightarrow$ Advanced $\rightarrow$ toggle ON Developer Mode**.
+   * Right-click your text channel and click **Copy Channel ID**.
+   * Paste the Channel ID into **`⚙️ Settings` $\rightarrow$ Section 5B (`Discord Channel ID`)**, check **`🤖 Enable Native Discord /duo Slash Commands & Channel Listener`**, and click **`⚡ Register / Slash Commands`**.
+6. **Type `/` in Discord!**
+   * Type **`/duo`** (or `/status`, `/start`, `/resume`, `/stop`, `/user`) in your Discord channel—Discord's native slash command autocomplete menu will pop right up!
 
 ---
 
-## 💬 Discord Webhook & Interactive Bot Commands
+## 💬 Discord `/` Slash Commands Cheat Sheet
 
-| Command | Description |
-| :--- | :--- |
-| `!duo help` | Lists all available interactive Discord commands |
-| `!duo status` | Posts a rich embed with live crawler stats, depth queue, Tailscale nodes & DB totals |
-| `!duo start [username]` | Starts a new crawl (optionally setting a new starting username) |
-| `!duo resume` | Resumes the saved crawl queue from the SQLite checkpoint |
-| `!duo stop` | Stops the active crawl and saves the current checkpoint |
-| `!duo depth <N\|off>` | Updates Max Depth limit on the fly (e.g., `!duo depth 3` then `!duo resume`) |
-| `!duo profiles <N\|off>` | Updates Max Profiles limit on the fly |
-| `!duo threads <1-16>` | Sets the number of parallel crawler worker threads |
-| `!duo infinite <on\|off>` | Toggles Infinite Crawl mode |
-| `!duo skip <on\|off>` | Toggles passing over already-scanned accounts |
-| `!duo mode <both\|followers\|following>` | Changes the crawl direction |
-| `!duo order <bfs\|dfs\|fifo\|random>` | Changes the queue traversal order mode |
-| `!duo periodic <on\|off\|sec> [profiles]` | Configures periodic progress update embeds (e.g., `!duo periodic 60 20`) |
-| `!duo loglevel <off\|errors\|milestones\|normal\|verbose>` | Changes the live Discord log verbosity level |
-| `!duo user <username>` | Looks up any Duolingo user's profile, streak, XP & courses (including Chess) |
-| `!duo gephi` | Pushes the entire SQLite database snapshot to Gephi on your PC |
-| `!duo backfill` | Backfills missing streaks for unvisited outer-edge frontier profiles |
+| Slash Command | Shortcut | Description |
+| :--- | :--- | :--- |
+| `/duo help` | — | Lists all available Discord `/` slash commands |
+| `/duo status` | `/status` | Posts a rich embed with live crawler stats, depth queue, per-server Tailscale speeds & DB totals |
+| `/duo start [username]` | `/start` | Starts a new crawl (optionally setting a new starting username) |
+| `/duo resume` | `/resume` | Resumes the saved crawl queue from the SQLite checkpoint |
+| `/duo stop` | `/stop` | Stops the active crawl and saves the current checkpoint |
+| `/duo depth <value>` | `/depth` | Updates Max Depth limit on the fly (e.g., `/duo depth 3` then `/duo resume`) |
+| `/duo profiles <value>` | — | Updates Max Profiles limit on the fly |
+| `/duo threads <1-16>` | `/threads` | Sets the number of parallel crawler worker threads |
+| `/duo infinite <on\|off>` | — | Toggles Infinite Crawl mode |
+| `/duo skip <on\|off>` | — | Toggles passing over already-scanned accounts |
+| `/duo mode <direction>` | — | Changes the crawl direction (`both`, `followers`, `following`) |
+| `/duo order <mode>` | — | Changes the queue traversal order mode (`bfs`, `dfs`, `fifo`, `random`) |
+| `/duo periodic <interval> [profiles]` | — | Configures periodic progress update embeds (e.g., `/duo periodic 60 20`) |
+| `/duo loglevel <level>` | — | Changes the live Discord log verbosity level |
+| `/duo user <username>` | `/user` | Looks up any Duolingo user's profile, streak, XP & courses (including Chess) |
+| `/duo gephi` | — | Pushes the entire SQLite database snapshot to Gephi on your PC |
+| `/duo backfill` | — | Backfills missing streaks for unvisited outer-edge frontier profiles |
 
 ---
 

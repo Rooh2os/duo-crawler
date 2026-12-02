@@ -637,17 +637,21 @@ class CrawlerWebBackend:
                                 self.log(f"[✔] Completed all queued profiles at Depth {last_completed_depth} -> advancing to Depth {current_depth}.")
                                 if discord_plugin_on and self.discord.webhook_enabled and self.discord.log_level in ("milestones", "normal", "verbose"):
                                     next_depth_q = crawl_q.count_at_depth(current_depth) + 1
+                                    depth_fields = [
+                                        {"name": "🆕 Crawled This Run", "value": f"**{self.crawled_this_run:,}** profiles", "inline": True},
+                                        {"name": "⏭️ Cached Pass-Overs", "value": f"**{self.skipped_cached_this_run:,}** accounts", "inline": True},
+                                        {"name": f"🎯 Depth {current_depth} Queue", "value": f"**{next_depth_q:,}** at Depth {current_depth}", "inline": True},
+                                        {"name": "📋 Total Queue", "value": f"**{len(crawl_q):,}** total", "inline": True},
+                                        {"name": "🗄️ Total DB Network", "value": f"**{self.cached_db_users:,}** Users • **{self.cached_db_edges:,}** Follows", "inline": False}
+                                    ]
+                                    cluster_md = self.cluster.format_cluster_speeds_markdown()
+                                    if cluster_md:
+                                        depth_fields.append({"name": "🌐 Cluster Server Speeds (Profiles/Min)", "value": cluster_md, "inline": False})
                                     self.discord.enqueue_embed(
                                         title=f"🎯 Depth {last_completed_depth} Completed!",
                                         description=f"Advancing crawler to **Depth {current_depth}**.",
                                         color=0x58CC02,
-                                        fields=[
-                                            {"name": "🆕 Crawled This Run", "value": f"**{self.crawled_this_run:,}** profiles", "inline": True},
-                                            {"name": "⏭️ Cached Pass-Overs", "value": f"**{self.skipped_cached_this_run:,}** accounts", "inline": True},
-                                            {"name": f"🎯 Depth {current_depth} Queue", "value": f"**{next_depth_q:,}** at Depth {current_depth}", "inline": True},
-                                            {"name": "📋 Total Queue", "value": f"**{len(crawl_q):,}** total", "inline": True},
-                                            {"name": "🗄️ Total DB Network", "value": f"**{self.cached_db_users:,}** Users • **{self.cached_db_edges:,}** Follows", "inline": False}
-                                        ]
+                                        fields=depth_fields
                                     )
                                 last_completed_depth = current_depth
                                 min_q_depth = current_depth
@@ -744,6 +748,15 @@ class CrawlerWebBackend:
                 )
                 if discord_plugin_on and self.discord.webhook_enabled and self.discord.log_level in ("milestones", "normal", "verbose"):
                     rem_d = crawl_q.min_depth() or self.current_depth
+                    pause_fields = [
+                        {"name": "🆕 Crawled (Run)", "value": f"**{self.crawled_this_run:,}**", "inline": True},
+                        {"name": f"🎯 Depth {rem_d} Queue", "value": f"**{crawl_q.count_at_depth(rem_d):,}**", "inline": True},
+                        {"name": "📋 Total Queue", "value": f"**{len(crawl_q):,}**", "inline": True},
+                        {"name": "🗄️ Total DB Network", "value": f"**{total_users:,}** Users • **{total_edges:,}** Follows", "inline": False}
+                    ]
+                    cluster_md = self.cluster.format_cluster_speeds_markdown()
+                    if cluster_md:
+                        pause_fields.append({"name": "🌐 Cluster Server Speeds (Profiles/Min)", "value": cluster_md, "inline": False})
                     self.discord.enqueue_embed(
                         title="⏸️ Duolingo Crawl Paused & Checkpointed",
                         description=(
@@ -752,17 +765,20 @@ class CrawlerWebBackend:
                             f"**{len(crawl_q):,}** profiles remain in the checkpoint queue."
                         ),
                         color=0xF59E0B,
-                        fields=[
-                            {"name": "🆕 Crawled (Run)", "value": f"**{self.crawled_this_run:,}**", "inline": True},
-                            {"name": f"🎯 Depth {rem_d} Queue", "value": f"**{crawl_q.count_at_depth(rem_d):,}**", "inline": True},
-                            {"name": "📋 Total Queue", "value": f"**{len(crawl_q):,}**", "inline": True},
-                            {"name": "🗄️ Total DB Network", "value": f"**{total_users:,}** Users • **{total_edges:,}** Follows", "inline": False}
-                        ]
+                        fields=pause_fields
                     )
             else:
                 self._clear_checkpoint_in_db()
                 self.log(f"[✔] Crawl finished! Database holds {total_users} users and {total_edges} follow arrows.")
                 if discord_plugin_on and self.discord.webhook_enabled and self.discord.log_level in ("milestones", "normal", "verbose"):
+                    finish_fields = [
+                        {"name": "🆕 Crawled (Run)", "value": f"**{self.crawled_this_run:,}**", "inline": True},
+                        {"name": "⏭️ Cached Pass-Overs", "value": f"**{self.skipped_cached_this_run:,}**", "inline": True},
+                        {"name": "🗄️ Total DB Network", "value": f"**{total_users:,}** Users • **{total_edges:,}** Follows", "inline": False}
+                    ]
+                    cluster_md = self.cluster.format_cluster_speeds_markdown()
+                    if cluster_md:
+                        finish_fields.append({"name": "🌐 Cluster Server Speeds (Profiles/Min)", "value": cluster_md, "inline": False})
                     self.discord.enqueue_embed(
                         title="✅ Duolingo Crawl Finished!",
                         description=(
@@ -770,11 +786,7 @@ class CrawlerWebBackend:
                             f"and passed over **{self.skipped_cached_this_run:,}** cached accounts."
                         ),
                         color=0x58CC02,
-                        fields=[
-                            {"name": "🆕 Crawled (Run)", "value": f"**{self.crawled_this_run:,}**", "inline": True},
-                            {"name": "⏭️ Cached Pass-Overs", "value": f"**{self.skipped_cached_this_run:,}**", "inline": True},
-                            {"name": "🗄️ Total DB Network", "value": f"**{total_users:,}** Users • **{total_edges:,}** Follows", "inline": False}
-                        ]
+                        fields=finish_fields
                     )
         finally:
             self.is_crawling = False
