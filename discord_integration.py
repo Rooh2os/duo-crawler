@@ -396,6 +396,315 @@ class DiscordManager:
             self._registered_slash_signature = sig
             threading.Thread(target=self.register_slash_commands, daemon=True).start()
 
+    def reset_periodic_timer(self):
+        """Resets the periodic update countdown when a crawl starts or resumes."""
+        self._last_periodic_ts = time.time()
+
+    def classify_log_message(self, raw_message):
+        """
+        Categorizes a crawler log line into ('ignore_in_batch', 'errors', 'milestones', 'normal', 'verbose').
+        Lines that already trigger dedicated rich milestone embeds (like '====' headers)
+        are marked 'ignore_in_batch' so they don't duplicate.
+        """
+        msg = (raw_message or "").strip()
+        if not msg or msg.startswith("===="):
+            return "ignore_in_batch"
+
+        dedicated_embed_prefixes = (
+            "Starting new crawl from:",
+            "Resuming crawl originally started from:",
+            "Restored Checkpoint:",
+            "Direction:",
+            "Order Mode:",
+            "Live Gephi Stream:",
+            "[✔] Completed all queued profiles at Depth",
+            "[✔] Crawl finished!",
+            "[⏯] Crawl paused/stopped"
+        )
+        if any(msg.startswith(p) for p in dedicated_embed_prefixes):
+            return "ignore_in_batch"
+
+        if "[⏭️ Cached]" in msg:
+            return "verbose"
+
+        error_markers = (
+            "[!]", "Error", "Warning", "HTTP 401", "HTTP 403",
+            "rejected authentication", "✖", "Could not", "not found. Skipping"
+        )
+        if any(m in msg for m in error_markers):
+            return "errors"
+
+        milestone_markers = (
+            "[✔]", "[⏯]", "[i] Reached Max", "[⚡]", "[🗑]", "[Gephi", "🌐 Duolingo Crawler"
+        )
+        if any(m in msg for m in milestone_markers):
+            return "milestones"
+
+        return "normal"
+
+    def should_forward_log(self, raw_message):
+        """Determines whether a log message should be sent to Discord under the active log_level."""
+        if not self.webhook_enabled:
+            return False
+        if not self.webhook_url and not (self.bot_token and self.channel_id):
+            return False
+        if self.log_level == "off":
+            return False
+
+        category = self.classify_log_message(raw_message)
+        if category == "ignore_in_batch":
+            return False
+        if self.log_level == "errors":
+            return category == "errors"
+        if self.log_level == "milestones":
+            return category in ("errors", "milestones")
+        if self.log_level == "normal":
+            return category in ("errors", "milestones", "normal")
+        if self.log_level == "verbose":
+            return True
+        return False
+
+    @staticmethod
+    def format_log_entry_markdown(formatted_line, raw_message=""):
+        """
+        Converts a raw crawler log line into a clean, readable Discord Markdown bullet
+        for rich activity embeds.
+        """
+        ts_match = re.match(r"^\[(\d{2}:\d{2}:\d{2})\]\s*(.*)$", formatted_line.strip())
+        if ts_match:
+            ts_str, body = ts_match.group(1), ts_match.group(2).strip()
+        else:
+            ts_str = time.strftime("%H:%M:%S")
+            body = (raw_message or formatted_line).strip()
+
+        m_insp = re.match(r"^\[([^\]]+)\]\s+Inspecting\s+'([^']+)'\s+\((Depth\s+[^)]+)\)\.\.\.$", body)
+        if m_insp:
+            prog, uname, depth_info = m_insp.groups()
+            return f"`{ts_str}` 🔍 **`[{prog}]`** Inspecting **@{uname}** *({depth_info})*"
+
+        m_found = re.match(r"^->\s+Found\s+(\d+)\s+(followers|following)\s+\(Streak:\s+(\d+)\)\.$", body)
+        if m_found:
+            count, kind, streak = m_found.groups()
+            icon = "📥" if kind == "followers" else "📤"
+            return f"╰ {icon} Found **{count}** {kind} • 🔥 Streak: **{streak}**"
+
+        m_cache = re.match(
+            r"^\[⏭️ Cached\]\s+Passed over\s+'([^']+)'\s+\(Depth\s+(\d+)\)\s+—\s+loaded\s+(\d+)\s+followers\s+&\s+(\d+)\s+following.*$",
+            body
+        )
+        if m_cache:
+            uname, depth, fwers, fwing = m_cache.groups()
+            return f"`{ts_str}` ⏭️ **@{uname}** *(Depth {depth}, Cached)* — `{fwers}` followers • `{fwing}` following"
+
+        if any(w in body for w in ("Error", "Warning", "[!]", "HTTP 401", "HTTP 403", "not found")):
+            clean_body = body.lstrip("-> ").strip()
+            return f"`{ts_str}` ⚠️ **{clean_body}**"
+
+        if body.startswith("[i]") or body.startswith("[✔]") or body.startswith("[⚡]"):
+            return f"`{ts_str}` 📌 **{body}**"
+
+        return f"`{ts_str}` • {body}"
+
+    def enqueue_log(self, formatted_line, raw_message=""):
+        """Queues a log line for rich-embed batched Discord delivery if it matches log_level."""
+        raw = raw_message or formatted_line
+        if self.should_forward_log(raw):
+            category = self.classify_log_message(raw)
+            md_line = self.format_log_entry_markdown(formatted_line, raw)
+            self._log_queue.put((category, md_line))
+
+    def enqueue_embed(self, title, description="", color=0x58CC02, fields=None, thumbnail_url="", footer_text=""):
+        """Queues a rich Discord Embed for immediate delivery."""
+        if not self.webhook_url and not (self.bot_token and self.channel_id):
+            return
+        embed = {
+            "title": title,
+            "description": description,
+            "color": color,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        }
+        if fields:
+            embed["fields"] = fields
+        if thumbnail_url:
+            embed["thumbnail"] = {"url": thumbnail_url}
+        if footer_text:
+            embed["footer"] = {"text": footer_text}
+        elif self.backend is not None:
+            embed["footer"] = {
+                "text": (
+                    f"Depth {self.backend.current_depth} Queue: {self.backend.queue_current_depth:,} "
+                    f"(Total Queue: {self.backend.queue_size:,}) | "
+                    f"DB: {self.backend.cached_db_users:,} Users • {self.backend.cached_db_edges:,} Follows"
+                )
+            }
+        self._embed_queue.put(embed)
+
+    def _post_payload_to_discord(self, payload):
+        """
+        Sends a message or embed payload to Discord via the configured Webhook URL,
+        or falls back to the Bot Token + Channel ID REST endpoint if no Webhook URL is set.
+        """
+        if self.webhook_url:
+            try:
+                resp = self.session.post(self.webhook_url, json=payload, timeout=8)
+                if resp.status_code in (200, 204):
+                    return True, "Sent via Discord Webhook."
+                if resp.status_code == 429:
+                    retry_after = float(resp.json().get("retry_after", 1.5))
+                    time.sleep(min(retry_after, 5.0))
+                    resp2 = self.session.post(self.webhook_url, json=payload, timeout=8)
+                    if resp2.status_code in (200, 204):
+                        return True, "Sent via Discord Webhook after rate-limit wait."
+                return False, f"Webhook HTTP {resp.status_code}: {resp.text[:160]}"
+            except Exception as e:
+                return False, f"Webhook error: {e}"
+
+        if self.bot_token and self.channel_id:
+            url = f"https://discord.com/api/v10/channels/{self.channel_id}/messages"
+            headers = {"Authorization": f"Bot {self.bot_token}"}
+            try:
+                resp = self.session.post(url, json=payload, headers=headers, timeout=8)
+                if resp.status_code in (200, 201):
+                    return True, "Sent via Discord Bot Channel API."
+                return False, f"Bot API HTTP {resp.status_code}: {resp.text[:160]}"
+            except Exception as e:
+                return False, f"Bot API error: {e}"
+
+        return False, "Neither a Discord Webhook URL nor Bot Token + Channel ID is configured."
+
+    def send_test_message(self, stats_dict=None):
+        """Sends an immediate test embed to verify the Discord Webhook or Bot setup."""
+        stats = stats_dict or {}
+        periodic_summary = (
+            f"Every `{self.periodic_interval_sec}s`"
+            + (f" or `{self.periodic_profiles}` profiles" if self.periodic_profiles > 0 else "")
+            if self.periodic_enabled else "`Disabled`"
+        )
+        fields = [
+            {"name": "🔊 Log Verbosity", "value": f"`{self.log_level.upper()}`", "inline": True},
+            {"name": "⏱️ Periodic Updates", "value": periodic_summary, "inline": True},
+            {"name": "🤖 Slash Commands", "value": f"`{'ENABLED' if self.commands_enabled else 'DISABLED'}` (`/duo help`)", "inline": True},
+            {"name": "🗄️ Database Network", "value": f"**{stats.get('db_users', 0):,}** Users • **{stats.get('db_edges', 0):,}** Follow Arrows", "inline": False}
+        ]
+        embed = {
+            "title": "🦉 Duolingo Network Crawler — Discord Connected!",
+            "description": (
+                "Your Home Server crawler is linked to Discord with **Rich Embed Formatting**.\n"
+                "Type `/duo help` in your channel (if Slash Commands are enabled) to control the crawler interactively."
+            ),
+            "color": 0x58CC02,
+            "fields": fields,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        }
+        return self._post_payload_to_discord({"username": "Duolingo Crawler", "embeds": [embed]})
+
+    def send_embed_sync(self, title, description="", color=0x1CB0F6, fields=None, thumbnail_url=""):
+        """Synchronously posts a rich embed to Discord and returns (ok, msg)."""
+        embed = {
+            "title": title,
+            "description": description,
+            "color": color,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        }
+        if fields:
+            embed["fields"] = fields
+        if thumbnail_url:
+            embed["thumbnail"] = {"url": thumbnail_url}
+        if self.backend is not None:
+            embed["footer"] = {
+                "text": (
+                    f"Depth {self.backend.current_depth} Queue: {self.backend.queue_current_depth:,} "
+                    f"(Total Queue: {self.backend.queue_size:,}) | "
+                    f"DB: {self.backend.cached_db_users:,} Users • {self.backend.cached_db_edges:,} Follows"
+                )
+            }
+        return self._post_payload_to_discord({"username": "Duolingo Crawler", "embeds": [embed]})
+
+    def _sender_loop(self):
+        """
+        Background daemon thread that drains queued milestone embeds and groups
+        activity log lines into styled Discord Rich Embeds every ~1.6 seconds.
+        """
+        while True:
+            try:
+                while not self._embed_queue.empty():
+                    embed = self._embed_queue.get_nowait()
+                    self._post_payload_to_discord({"username": "Duolingo Crawler", "embeds": [embed]})
+                    time.sleep(0.4)
+
+                lines = []
+                categories_in_batch = set()
+                total_len = 0
+                while not self._log_queue.empty() and total_len < 3400 and len(lines) < 22:
+                    cat, md_line = self._log_queue.get_nowait()
+                    categories_in_batch.add(cat)
+                    lines.append(md_line)
+                    total_len += len(md_line) + 1
+
+                if lines:
+                    if "errors" in categories_in_batch:
+                        embed_title = "⚠️ Crawler Alerts & Activity"
+                        embed_color = 0xFF4B4B
+                    elif "milestones" in categories_in_batch:
+                        embed_title = "📌 Crawler Milestone & Activity Log"
+                        embed_color = 0x58CC02
+                    elif categories_in_batch == {"verbose"}:
+                        embed_title = "⏭️ Cached Pass-Over Activity"
+                        embed_color = 0x64748B
+                    else:
+                        embed_title = "🕷️ Live Crawler Activity Feed"
+                        embed_color = 0x1CB0F6
+
+                    footer_str = "Duolingo Network Crawler"
+                    if self.backend is not None:
+                        footer_str = (
+                            f"Crawled: {self.backend.crawled_this_run:,} | "
+                            f"Depth {self.backend.current_depth} Queue: {self.backend.queue_current_depth:,} "
+                            f"(Total: {self.backend.queue_size:,}) | "
+                            f"DB: {self.backend.cached_db_users:,} Users • {self.backend.cached_db_edges:,} Follows"
+                        )
+
+                    activity_embed = {
+                        "title": embed_title,
+                        "description": "\n".join(lines)[:4000],
+                        "color": embed_color,
+                        "footer": {"text": footer_str},
+                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    }
+                    self._post_payload_to_discord({
+                        "username": "Duolingo Crawler",
+                        "embeds": [activity_embed]
+                    })
+            except Exception:
+                pass
+
+            time.sleep(1.6)
+
+    def _periodic_update_loop(self):
+        """
+        Background timer that dispatches a rich Periodic Crawl Progress Embed
+        every `self.periodic_interval_sec` seconds while a crawl is active.
+        """
+        while True:
+            try:
+                if (
+                    self.backend is not None
+                    and self.backend.is_crawling
+                    and self.webhook_enabled
+                    and self.periodic_enabled
+                    and self.log_level != "off"
+                    and self.periodic_interval_sec >= 15
+                ):
+                    now = time.time()
+                    if (now - self._last_periodic_ts) >= self.periodic_interval_sec:
+                        self._last_periodic_ts = now
+                        self.backend.queue_periodic_discord_update(trigger_reason=f"Timer ({self.periodic_interval_sec}s)")
+                else:
+                    self._last_periodic_ts = time.time()
+            except Exception:
+                pass
+            time.sleep(2.0)
+
     def _resolve_application_id(self):
         """Resolves the Discord Application ID from the Bot Token or /oauth2/applications/@me."""
         if not self.bot_token:
