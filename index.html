@@ -810,15 +810,11 @@
         <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="text-xs font-bold text-emerald-400 uppercase">B. Native Discord <code>/</code> Slash Commands & Two-Way Control</div>
-            <div class="flex flex-wrap gap-2">
-              <button onclick="syncDiscordSlashCommands()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600/25 hover:bg-sky-600/40 text-sky-300 border border-sky-500/40">
-                ⚡ Register / Slash Commands
-              </button>
-              <button onclick="openDiscordBotInvite()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40">
-                🔗 Open Bot Invite Link (Fixes "Invalid Scope")
-              </button>
-            </div>
+            <button onclick="syncDiscordSlashCommands()" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600/25 hover:bg-sky-600/40 text-sky-300 border border-sky-500/40">
+              ⚡ Register / Slash Commands
+            </button>
           </div>
+
           <label class="flex items-center gap-2.5 cursor-pointer text-sm text-emerald-300 font-semibold">
             <input id="discord_commands_enabled" type="checkbox" onchange="saveSettings()" class="accent-emerald-500 w-4 h-4" />
             <span>🤖 Enable Native Discord <code>/duo</code> Slash Commands & Channel Listener</span>
@@ -1160,31 +1156,6 @@
         const el = document.getElementById(id);
         if (el) el.type = el.type === "password" ? "text" : "password";
       });
-    }
-
-    function openDiscordBotInvite() {
-      let rawToken = (document.getElementById("discord_bot_token").value || "").trim();
-      if (rawToken.toLowerCase().startsWith("bot ")) {
-        rawToken = rawToken.slice(4).trim();
-      }
-      if (!rawToken || !rawToken.includes(".")) {
-        showToast("Paste your Discord Bot Token in the box below first, then click 'Open Bot Invite Link'.", "error");
-        return;
-      }
-      try {
-        let b64 = rawToken.split(".")[0].replace(/-/g, "+").replace(/_/g, "/");
-        while (b64.length % 4 !== 0) b64 += "=";
-        const clientId = atob(b64).trim();
-        if (!/^\d+$/.test(clientId)) {
-          throw new Error("Could not decode numeric Application ID from token.");
-        }
-        const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=84992&integration_type=0&scope=bot%20applications.commands`;
-        window.open(inviteUrl, "_blank", "noopener,noreferrer");
-        document.getElementById("discord-status-note").textContent = `Opened Bot Invite URL for Application ID ${clientId}`;
-        showToast("Opened Discord Bot Invite link in a new tab!", "success");
-      } catch (e) {
-        showToast("Invalid Bot Token format — copy your token from Discord Developer Portal -> Bot -> Reset Token.", "error");
-      }
     }
 
     async function syncDiscordSlashCommands() {
