@@ -36,10 +36,10 @@ class SettingsManager:
         "max_profiles": 15,
         "infinite_crawl": False,
         "skip_scanned_profiles": True,
-        "crawl_workers": 4,
+        "crawl_workers": 8,
         "use_simulation": False,
         "jwt_token": "",
-        "request_delay_sec": 0.2,
+        "request_delay_sec": 0.05,
         "db_filename": "duolingo_network.db",
         # Gephi Plugin Settings
         "gephi_streaming_enabled": False,
@@ -62,7 +62,7 @@ class SettingsManager:
         "cluster_primary_url": "http://100.118.216.8:8000",
         "cluster_node_name": socket.gethostname() or "Tailscale-Node-2",
         "cluster_secret": "",
-        "cluster_batch_size": 4
+        "cluster_batch_size": 16
     }
 
     LEGACY_KEY_MAP = {

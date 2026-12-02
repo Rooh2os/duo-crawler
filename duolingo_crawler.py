@@ -14,7 +14,7 @@ Coordinates the modular components and optional plugins:
   - cluster.py             (ClusterManager — Tailscale Distributed Crawler Plugin)
   - gephi.py               (GephiStreamer — Gephi Streaming & Sync Plugin)
   - discord_integration.py (DiscordManager — Discord Webhook & Channel Poller)
-  - discord_commands.py    (DiscordCommandRouter — Interactive !duo Commands & Periodic Embeds)
+  - discord_commands.py    (DiscordCommandRouter — Interactive /duo Commands & Periodic Embeds)
   - web_server.py          (CrawlerHTTPRequestHandler & start_web_server)
   - index.html             (Single-Page Web UI Frontend)
 """
@@ -58,36 +58,6 @@ class CrawlerWebBackend:
         db_path = self._resolve_db_path(self.settings.get("db_filename", "duolingo_network.db"))
         self.db = DatabaseManager(db_path)
 
-        # Modular Subsystems & Plugins
-        self.gephi = GephiStreamer(
-            host=self.settings.get("gephi_host", "192.168.1.100"),
-            port=self.settings.get("gephi_port", 8080),
-            workspace=self.settings.get("gephi_workspace", "workspace1"),
-            enabled=self.settings.get("gephi_streaming_enabled", False)
-        )
-
-        self.discord = DiscordManager(
-            backend=self,
-            webhook_enabled=self.settings.get("discord_webhook_enabled", False),
-            webhook_url=self.settings.get("discord_webhook_url", ""),
-            log_level=self.settings.get("discord_log_level", "milestones"),
-            periodic_enabled=self.settings.get("discord_periodic_enabled", True),
-            periodic_interval_sec=self.settings.get("discord_periodic_interval_sec", 120),
-            periodic_profiles=self.settings.get("discord_periodic_profiles", 25),
-            commands_enabled=self.settings.get("discord_commands_enabled", False),
-            bot_token=self.settings.get("discord_bot_token", ""),
-            channel_id=self.settings.get("discord_channel_id", ""),
-            command_prefix=self.settings.get("discord_command_prefix", "!duo")
-        )
-        self.discord_commands = DiscordCommandRouter(self)
-        self.cluster = ClusterManager(self)
-        self.viewer = ProfileViewerPlugin(self)
-        self.exporters = GraphExporterPlugin(self)
-        self.backfill = StreakBackfillManager(self)
-
-        self.sync_discord_config()
-        self.sync_gephi_config()
-
         self.is_crawling = False
         self.stop_requested = False
         self.crawled_this_run = 0
@@ -115,6 +85,36 @@ class CrawlerWebBackend:
         self._log_lock = threading.Lock()
         self._logs = []
         self._log_base_idx = 0
+
+        # Modular Subsystems & Plugins
+        self.gephi = GephiStreamer(
+            host=self.settings.get("gephi_host", "192.168.1.100"),
+            port=self.settings.get("gephi_port", 8080),
+            workspace=self.settings.get("gephi_workspace", "workspace1"),
+            enabled=self.settings.get("gephi_streaming_enabled", False)
+        )
+
+        self.discord = DiscordManager(
+            backend=self,
+            webhook_enabled=self.settings.get("discord_webhook_enabled", False),
+            webhook_url=self.settings.get("discord_webhook_url", ""),
+            log_level=self.settings.get("discord_log_level", "milestones"),
+            periodic_enabled=self.settings.get("discord_periodic_enabled", True),
+            periodic_interval_sec=self.settings.get("discord_periodic_interval_sec", 120),
+            periodic_profiles=self.settings.get("discord_periodic_profiles", 25),
+            commands_enabled=self.settings.get("discord_commands_enabled", False),
+            bot_token=self.settings.get("discord_bot_token", ""),
+            channel_id=self.settings.get("discord_channel_id", ""),
+            command_prefix=self.settings.get("discord_command_prefix", "/duo")
+        )
+        self.discord_commands = DiscordCommandRouter(self)
+        self.cluster = ClusterManager(self)
+        self.viewer = ProfileViewerPlugin(self)
+        self.exporters = GraphExporterPlugin(self)
+        self.backfill = StreakBackfillManager(self)
+
+        self.sync_discord_config()
+        self.sync_gephi_config()
 
         self.log(f"🌐 Duolingo Crawler Web Server initialized ({self.settings_mgr.last_migration_note})")
         self.log(f"📁 Persistent Data Directory: {os.path.abspath(self.data_dir)}")
@@ -192,7 +192,6 @@ class CrawlerWebBackend:
         if not msg or msg.startswith("===="):
             return False
 
-        # Filter out high-frequency per-profile crawl lines from `docker logs`
         if "Inspecting '" in msg or msg.startswith("-> Found ") or msg.startswith("  -> Found "):
             return False
         if "[⏭️ Cached]" in msg:
@@ -238,12 +237,14 @@ class CrawlerWebBackend:
             self.settings = self.settings_mgr.settings
             self.sync_gephi_config()
             self.sync_discord_config()
+            self.cluster._wake_event.set()
             state_str = "ENABLED" if enabled else "DISABLED"
             self.log(f"[🧩 Plugin] '{plugin_id}' is now {state_str}.")
         return ok
 
     def update_settings(self, new_data):
         old_db = self.settings.get("db_filename")
+        old_mode = self.settings.get("cluster_mode")
         self.settings_mgr.save(new_data)
         self.settings = self.settings_mgr.settings
 
@@ -254,6 +255,10 @@ class CrawlerWebBackend:
             self.db.warmup_caches(log_fn=self.log)
             self.refresh_cached_counts()
             self.refresh_checkpoint_cache_from_db()
+
+        if self.settings.get("cluster_mode") != old_mode:
+            self.cluster.worker_manually_paused = False
+            self.cluster._wake_event.set()
 
         self.sync_gephi_config()
         self.sync_discord_config()
@@ -286,10 +291,9 @@ class CrawlerWebBackend:
             commands_enabled=plugin_on and self.settings.get("discord_commands_enabled", False),
             bot_token=self.settings.get("discord_bot_token", ""),
             channel_id=self.settings.get("discord_channel_id", ""),
-            command_prefix=self.settings.get("discord_command_prefix", "!duo")
+            command_prefix=self.settings.get("discord_command_prefix", "/duo")
         )
 
-    # Delegated methods to keep CrawlerWebBackend clean and backward-compatible
     def queue_periodic_discord_update(self, trigger_reason="Periodic Update"):
         self.discord_commands.queue_periodic_discord_update(trigger_reason=trigger_reason)
 
@@ -331,20 +335,16 @@ class CrawlerWebBackend:
         return "♾️ No limits active"
 
     def start_crawl(self, resume=False):
-        if self.is_crawling:
-            return False, "A crawl is already running."
-
         if self.cluster.get_effective_mode() == "worker":
             primary_url = (self.settings.get("cluster_primary_url") or "").strip()
             if not primary_url:
                 return False, "Please enter your Primary Server's Tailscale URL (e.g. http://100.118.216.8:8000)."
-            self.is_crawling = True
-            self.stop_requested = False
-            self.crawled_this_run = 0
-            self._crawl_start_ts = time.time()
-            t = threading.Thread(target=self.cluster.run_worker_loop, daemon=True)
-            t.start()
-            return True, f"Started Tailscale Worker Node connected to {primary_url}."
+            self.cluster.wake_local_worker()
+            self.log(f"[🔗 Cluster] Worker Node linked to {primary_url} and ready.")
+            return True, f"Worker Node active and linked to {primary_url}."
+
+        if self.is_crawling:
+            return False, "A crawl is already running."
 
         start_user = self.settings.get("start_username", "").strip()
         if not resume and not start_user:
@@ -362,14 +362,23 @@ class CrawlerWebBackend:
         self.discord.reset_periodic_timer()
         t = threading.Thread(target=self._run_crawl_loop, args=(saved_state,), daemon=True)
         t.start()
-        return True, "Crawl started."
+
+        # Automatically wake and start any connected Tailscale Worker Nodes
+        self.cluster.notify_workers_master_started()
+        return True, "Crawl started on Master Node (and signaled connected Worker Nodes)."
 
     def stop_crawl(self):
+        if self.cluster.get_effective_mode() == "worker":
+            self.cluster.pause_local_worker(manual=True)
+            self.log("[⏸️ Cluster] Worker Node manually paused. (Will resume when you click Start or when Master starts a crawl.)")
+            return True, "Worker Node paused."
+
         if not self.is_crawling:
             return False, "No crawl is currently running."
         self.stop_requested = True
-        self.log("[i] Stop requested... finishing current profile and saving queue checkpoint.")
-        return True, "Stop signal sent."
+        self.cluster.notify_workers_master_stopped()
+        self.log("[i] Stop requested... finishing current profile, pausing worker nodes, and saving queue checkpoint.")
+        return True, "Stop signal sent to Master and Worker nodes."
 
     def clear_database(self):
         if self.is_crawling:
@@ -403,17 +412,17 @@ class CrawlerWebBackend:
         max_depth = int(cfg.get("max_depth", 2))
         max_profiles = int(cfg.get("max_profiles", 15))
         skip_scanned = bool(cfg.get("skip_scanned_profiles", True))
-        num_workers = max(1, min(16, int(cfg.get("crawl_workers", 4) or 4)))
+        num_workers = max(1, min(64, int(cfg.get("crawl_workers", 8) or 8)))
         use_sim = bool(cfg.get("use_simulation", False))
         jwt_token = cfg.get("jwt_token", "").strip()
-        delay_sec = float(cfg.get("request_delay_sec", 0.2))
+        delay_sec = max(0.0, float(cfg.get("request_delay_sec", 0.05) or 0.0))
 
         self.sync_gephi_config()
         self.sync_discord_config()
         gephi_plugin_on = self.plugins.is_enabled("gephi")
         discord_plugin_on = self.plugins.is_enabled("discord")
 
-        client = DuolingoClient(jwt_token=jwt_token, use_simulation=use_sim, pool_maxsize=max(32, num_workers * 6))
+        client = DuolingoClient(jwt_token=jwt_token, use_simulation=use_sim, pool_maxsize=max(64, num_workers * 6))
 
         try:
             self.log("====================================================")
@@ -473,119 +482,18 @@ class CrawlerWebBackend:
                     fields=start_fields
                 )
 
-            def _process_single_profile(current_user, current_depth, my_run_num):
-                gephi_batch = []
+            def _process_single_profile(current_user, current_depth, my_run_num, known_uid=""):
                 prog_label = f"{my_run_num}/{max_profiles}" if use_profiles else f"{my_run_num}/∞"
                 with self._queue_lock:
                     rem_in_depth = crawl_q.count_at_depth(current_depth)
                 self.log(f"[{prog_label}] Inspecting '{current_user}' (Depth {current_depth} | {rem_in_depth:,} left in Depth {current_depth})...")
 
-                try:
-                    user_info, followers_list, following_list = client.fetch_profile_and_connections(
-                        current_user, mode=direction_mode, log_fn=self.log
-                    )
-                    if not user_info:
-                        self.log(f"  -> User '{current_user}' not found. Skipping.")
-                        return
-
-                    actual_username = user_info["username"]
-                    user_id = user_info["user_id"]
-                    streak = user_info["streak"]
-                    raw_profile = user_info.get("raw_data", {})
-
-                    with self._queue_lock:
-                        visited.add(actual_username.lower())
-                        self._last_inspected_user = actual_username
-
-                    if gephi_plugin_on and self.gephi.enabled:
-                        node_role = "start" if (current_depth == 0 and actual_username.lower() == start_username.lower()) else "inspected"
-                        ev = self.gephi.build_node_event(
-                            username=actual_username,
-                            display_name=raw_profile.get("name") or actual_username,
-                            user_id=user_id,
-                            streak=streak,
-                            total_xp=raw_profile.get("totalXp", 0),
-                            learning_language=raw_profile.get("learningLanguage", "unknown"),
-                            role=node_role
-                        )
-                        if ev:
-                            gephi_batch.append(ev)
-
-                    if direction_mode in ("followers", "both"):
-                        self.log(f"  -> Found {len(followers_list)} followers (Streak: {streak}).")
-                    if direction_mode in ("following", "both"):
-                        self.log(f"  -> Found {len(following_list)} following (Streak: {streak}).")
-
-                    self.db.save_crawl_step_batch(
-                        center_user=actual_username,
-                        center_id=user_id,
-                        center_streak=streak,
-                        center_raw=raw_profile,
-                        followers_list=followers_list,
-                        following_list=following_list
-                    )
-                    self.refresh_cached_counts()
-
-                    with self._queue_lock:
-                        for f_item in followers_list:
-                            f_name = f_item["username"]
-                            if gephi_plugin_on and self.gephi.enabled:
-                                f_raw = f_item.get("raw_data") or {}
-                                ev = self.gephi.build_node_event(
-                                    username=f_name,
-                                    display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
-                                    user_id=f_item.get("user_id", ""),
-                                    streak=extract_best_streak(f_raw, 0),
-                                    total_xp=f_raw.get("totalXp", 0),
-                                    learning_language=f_raw.get("learningLanguage", "unknown"),
-                                    role="discovered"
-                                )
-                                if ev:
-                                    gephi_batch.append(ev)
-                                gephi_batch.extend(self.gephi.build_edge_events(f_name, actual_username))
-                            crawl_q.enqueue(f_name, current_depth + 1, visited)
-
-                        for f_item in following_list:
-                            f_name = f_item["username"]
-                            if gephi_plugin_on and self.gephi.enabled:
-                                f_raw = f_item.get("raw_data") or {}
-                                ev = self.gephi.build_node_event(
-                                    username=f_name,
-                                    display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
-                                    user_id=f_item.get("user_id", ""),
-                                    streak=extract_best_streak(f_raw, 0),
-                                    total_xp=f_raw.get("totalXp", 0),
-                                    learning_language=f_raw.get("learningLanguage", "unknown"),
-                                    role="discovered"
-                                )
-                                if ev:
-                                    gephi_batch.append(ev)
-                                gephi_batch.extend(self.gephi.build_edge_events(actual_username, f_name))
-                            crawl_q.enqueue(f_name, current_depth + 1, visited)
-
-                        self.queue_size = len(crawl_q)
-                        self.queue_current_depth = crawl_q.count_at_depth(self.current_depth)
-
-                    if gephi_plugin_on and self.gephi.enabled and gephi_batch:
-                        self.gephi.stream_events_if_enabled(gephi_batch, log_fn=self.log)
-
-                    if (
-                        discord_plugin_on
-                        and self.discord.webhook_enabled
-                        and self.discord.periodic_enabled
-                        and self.discord.log_level != "off"
-                        and periodic_prof_step > 0
-                        and my_run_num > 0
-                        and (my_run_num % periodic_prof_step == 0)
-                    ):
-                        self.discord.reset_periodic_timer()
-                        self.queue_periodic_discord_update(trigger_reason=f"Every {periodic_prof_step} Profiles")
-
-                except Exception as e:
-                    self.log(f"  -> Error inspecting '{current_user}': {e}")
-
+                user_info, followers_list, following_list = client.fetch_profile_and_connections(
+                    current_user, mode=direction_mode, log_fn=self.log, known_user_id=known_uid
+                )
                 if delay_sec > 0:
-                    time.sleep(delay_sec)
+                    time.sleep(delay_sec / max(1, num_workers))
+                return current_user, current_depth, my_run_num, user_info, followers_list, following_list
 
             in_flight = set()
             reached_depth_limit = False
@@ -597,7 +505,7 @@ class CrawlerWebBackend:
                         self.log(f"[i] Reached Max Profiles limit ({max_profiles}). Stopping crawl.")
                         break
 
-                    if order_mode == "lowest_depth_first" and not in_flight and self.cluster.in_flight_count() == 0:
+                    if order_mode == "lowest_depth_first" and not in_flight:
                         min_q_depth = crawl_q.min_depth()
                     else:
                         min_q_depth = self.current_depth if in_flight else crawl_q.min_depth()
@@ -716,27 +624,136 @@ class CrawlerWebBackend:
                         my_run_num = self.crawled_this_run
                         self.queue_size = len(crawl_q)
                         self.queue_current_depth = crawl_q.count_at_depth(current_depth)
+                        known_uid = self.db.get_known_user_id(current_user)
 
-                        fut = worker_pool.submit(_process_single_profile, current_user, current_depth, my_run_num)
+                        fut = worker_pool.submit(
+                            _process_single_profile, current_user, current_depth, my_run_num, known_uid
+                        )
                         in_flight.add(fut)
 
                     if reached_depth_limit and not in_flight:
                         break
 
                     if in_flight:
-                        done, in_flight = wait(in_flight, timeout=1.0, return_when=FIRST_COMPLETED)
+                        done, in_flight = wait(in_flight, timeout=0.25, return_when=FIRST_COMPLETED)
+                        db_steps_batch = []
+                        gephi_batch = []
+                        neighbors_to_enqueue = []
+                        trigger_periodic = False
+
                         for fut in done:
                             try:
-                                fut.result()
+                                c_user, c_depth, run_num, user_info, followers_list, following_list = fut.result()
                             except Exception as e:
                                 self.log(f"[!] Worker thread exception: {e}")
+                                continue
+
+                            if not user_info:
+                                self.log(f"  -> User '{c_user}' not found. Skipping.")
+                                continue
+
+                            actual_username = user_info["username"]
+                            user_id = user_info["user_id"]
+                            streak = user_info["streak"]
+                            raw_profile = user_info.get("raw_data", {})
+
+                            if direction_mode in ("followers", "both"):
+                                self.log(f"  -> [{actual_username}] Found {len(followers_list)} followers (Streak: {streak}).")
+                            if direction_mode in ("following", "both"):
+                                self.log(f"  -> [{actual_username}] Found {len(following_list)} following (Streak: {streak}).")
+
+                            db_steps_batch.append({
+                                "center_user": actual_username,
+                                "center_id": user_id,
+                                "center_streak": streak,
+                                "center_raw": raw_profile,
+                                "followers_list": followers_list,
+                                "following_list": following_list
+                            })
+                            neighbors_to_enqueue.append((actual_username, c_depth + 1, followers_list, following_list))
+
+                            if gephi_plugin_on and self.gephi.enabled:
+                                node_role = "start" if (c_depth == 0 and actual_username.lower() == start_username.lower()) else "inspected"
+                                ev = self.gephi.build_node_event(
+                                    username=actual_username,
+                                    display_name=raw_profile.get("name") or actual_username,
+                                    user_id=user_id,
+                                    streak=streak,
+                                    total_xp=raw_profile.get("totalXp", 0),
+                                    learning_language=raw_profile.get("learningLanguage", "unknown"),
+                                    role=node_role
+                                )
+                                if ev:
+                                    gephi_batch.append(ev)
+                                for f_item in followers_list:
+                                    f_name = f_item["username"]
+                                    f_raw = f_item.get("raw_data") or {}
+                                    ev = self.gephi.build_node_event(
+                                        username=f_name,
+                                        display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
+                                        user_id=f_item.get("user_id", ""),
+                                        streak=extract_best_streak(f_raw, 0),
+                                        total_xp=f_raw.get("totalXp", 0),
+                                        learning_language=f_raw.get("learningLanguage", "unknown"),
+                                        role="discovered"
+                                    )
+                                    if ev:
+                                        gephi_batch.append(ev)
+                                    gephi_batch.extend(self.gephi.build_edge_events(f_name, actual_username))
+                                for f_item in following_list:
+                                    f_name = f_item["username"]
+                                    f_raw = f_item.get("raw_data") or {}
+                                    ev = self.gephi.build_node_event(
+                                        username=f_name,
+                                        display_name=f_raw.get("name") or f_raw.get("displayName") or f_name,
+                                        user_id=f_item.get("user_id", ""),
+                                        streak=extract_best_streak(f_raw, 0),
+                                        total_xp=f_raw.get("totalXp", 0),
+                                        learning_language=f_raw.get("learningLanguage", "unknown"),
+                                        role="discovered"
+                                    )
+                                    if ev:
+                                        gephi_batch.append(ev)
+                                    gephi_batch.extend(self.gephi.build_edge_events(actual_username, f_name))
+
+                            if (
+                                periodic_prof_step > 0
+                                and run_num > 0
+                                and (run_num % periodic_prof_step == 0)
+                            ):
+                                trigger_periodic = True
+
+                        if db_steps_batch:
+                            # Commit all simultaneously completed futures in ONE SQLite transaction
+                            self.db.save_multi_crawl_steps_batch(db_steps_batch)
+                            self.refresh_cached_counts()
 
                         with self._queue_lock:
+                            for actual_u, next_d, fwers, fwing in neighbors_to_enqueue:
+                                visited.add(actual_u.lower())
+                                self._last_inspected_user = actual_u
+                                for f_item in fwers:
+                                    crawl_q.enqueue(f_item["username"], next_d, visited)
+                                for f_item in fwing:
+                                    crawl_q.enqueue(f_item["username"], next_d, visited)
                             self.queue_size = len(crawl_q)
                             self.queue_current_depth = crawl_q.count_at_depth(self.current_depth)
                             self._save_checkpoint_to_db(start_username, crawl_q, visited, force=False)
+
+                        if gephi_plugin_on and self.gephi.enabled and gephi_batch:
+                            self.gephi.stream_events_if_enabled(gephi_batch, log_fn=self.log)
+
+                        if (
+                            trigger_periodic
+                            and discord_plugin_on
+                            and self.discord.webhook_enabled
+                            and self.discord.periodic_enabled
+                            and self.discord.log_level != "off"
+                        ):
+                            self.discord.reset_periodic_timer()
+                            self.queue_periodic_discord_update(trigger_reason=f"Every {periodic_prof_step} Profiles")
                     elif self.cluster.in_flight_count() > 0:
-                        time.sleep(0.5)
+                        time.sleep(0.15)
 
             self.refresh_cached_counts()
             total_users, total_edges = self.cached_db_users, self.cached_db_edges
@@ -791,6 +808,7 @@ class CrawlerWebBackend:
         finally:
             self.is_crawling = False
             self.active_crawl_q = None
+            self.cluster.notify_workers_master_stopped()
 
 
 def main():

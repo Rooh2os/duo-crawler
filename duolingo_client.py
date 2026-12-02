@@ -102,11 +102,11 @@ def merge_course_lists(v1_courses, v2_courses):
 class DuolingoClient:
     """
     Fetches user information and follower/following lists.
-    Uses a larger HTTP keep-alive connection pool for multi-threaded crawling
-    and fetches V2 course enrichment concurrently with followers/following.
+    Uses a persistent pre-warmed ThreadPoolExecutor, large HTTP keep-alive connection
+    pools, and 1-RTT speculative parallel fetching when `known_user_id` is available.
     """
 
-    def __init__(self, jwt_token="", use_simulation=False, pool_maxsize=32):
+    def __init__(self, jwt_token="", use_simulation=False, pool_maxsize=128):
         self.use_simulation = use_simulation
         self.session = requests.Session()
         adapter = HTTPAdapter(pool_connections=pool_maxsize, pool_maxsize=pool_maxsize)
@@ -116,8 +116,12 @@ class DuolingoClient:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                           "AppleWebKit/537.36 (KHTML, like Gecko) "
                           "Chrome/122.0.0.0 Safari/537.36",
-            "Accept": "application/json"
+            "Accept": "application/json",
+            "Connection": "keep-alive"
         })
+
+        # Persistent shared thread pool so we never pay OS thread creation/teardown overhead per profile
+        self._io_pool = ThreadPoolExecutor(max_workers=max(32, pool_maxsize))
 
         clean_jwt = jwt_token.strip().strip('"').strip("'")
         if clean_jwt.lower().startswith("bearer "):
@@ -132,39 +136,50 @@ class DuolingoClient:
             })
             self.session.cookies.set("jwt_token", clean_jwt, domain=".duolingo.com")
 
+    def _fetch_v2_raw(self, user_id):
+        """Fetches raw V2 user dictionary (/2023-05-23/users/{user_id}) or returns None."""
+        if not user_id:
+            return None
+        v2_url = f"https://www.duolingo.com/2023-05-23/users/{user_id}"
+        try:
+            resp = self.session.get(v2_url, timeout=6)
+            if resp.status_code == 200:
+                v2_data = resp.json()
+                if isinstance(v2_data, dict):
+                    return v2_data
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _merge_v2_into_user_data(user_data, v2_data):
+        """Merges V2 courses (Chess, Math, Music) and streakData into V1 user_data."""
+        v1_courses = user_data.get("courses") or []
+        if isinstance(v2_data, dict):
+            v2_courses = v2_data.get("courses") or []
+            merged_courses = merge_course_lists(v1_courses, v2_courses)
+            for k, v in v2_data.items():
+                if k == "courses":
+                    continue
+                if v is not None and (k not in user_data or user_data[k] in (None, "", [], {})):
+                    user_data[k] = v
+            if v2_data.get("streakData"):
+                user_data["streakData"] = v2_data["streakData"]
+            if isinstance(v2_data.get("totalXp"), int) and v2_data["totalXp"] > int(user_data.get("totalXp") or 0):
+                user_data["totalXp"] = v2_data["totalXp"]
+            user_data["courses"] = merged_courses
+            return user_data
+
+        user_data["courses"] = merge_course_lists(v1_courses, [])
+        return user_data
+
     def _enrich_with_v2_user_data(self, user_data, user_id):
         """
         Queries /2023-05-23/users/{user_id} to retrieve non-language courses
         (Chess, Math, Music) and richer streakData that /2017-06-30/users omits.
         """
-        if not user_id:
-            return user_data
-
-        v1_courses = user_data.get("courses") or []
-        v2_url = f"https://www.duolingo.com/2023-05-23/users/{user_id}"
-        try:
-            resp = self.session.get(v2_url, timeout=8)
-            if resp.status_code == 200:
-                v2_data = resp.json()
-                if isinstance(v2_data, dict):
-                    v2_courses = v2_data.get("courses") or []
-                    merged_courses = merge_course_lists(v1_courses, v2_courses)
-                    for k, v in v2_data.items():
-                        if k == "courses":
-                            continue
-                        if v is not None and (k not in user_data or user_data[k] in (None, "", [], {})):
-                            user_data[k] = v
-                    if v2_data.get("streakData"):
-                        user_data["streakData"] = v2_data["streakData"]
-                    if isinstance(v2_data.get("totalXp"), int) and v2_data["totalXp"] > int(user_data.get("totalXp") or 0):
-                        user_data["totalXp"] = v2_data["totalXp"]
-                    user_data["courses"] = merged_courses
-                    return user_data
-        except Exception:
-            pass
-
-        user_data["courses"] = merge_course_lists(v1_courses, [])
-        return user_data
+        v2_data = self._fetch_v2_raw(user_id)
+        return self._merge_v2_into_user_data(user_data, v2_data)
 
     def get_user_info(self, username, enrich_v2=True):
         """
@@ -176,7 +191,7 @@ class DuolingoClient:
 
         url = f"https://www.duolingo.com/2017-06-30/users?username={username}"
         try:
-            response = self.session.get(url, timeout=10)
+            response = self.session.get(url, timeout=8)
             response.raise_for_status()
             data = response.json()
             users = data.get("users", [])
@@ -201,16 +216,49 @@ class DuolingoClient:
         except Exception as e:
             raise RuntimeError(f"API Lookup Error for '{username}': {e}")
 
-    def fetch_profile_and_connections(self, username, mode="both", log_fn=None):
+    def fetch_profile_and_connections(self, username, mode="both", log_fn=None, known_user_id=""):
         """
-        High-speed combined fetcher for the multi-threaded crawler:
-        1. Queries V1 user info to resolve user_id.
-        2. Concurrently fetches V2 user data (Chess/Math/Music + streakData) AND
-           followers/following lists in parallel so V2 adds zero extra wait time.
+        Ultra-Fast Combined Fetcher:
+        - Fast Path (1-RTT Speculative Parallel Fetch): Whenever `known_user_id` is already
+          known from a friend card (>99% of profiles after Depth 0), fires V1 profile,
+          V2 profile, Followers, and Following ALL SIMULTANEOUSLY in 1 single network
+          round-trip (cutting latency per profile in half!).
+        - Fallback Path (2-RTT): Queries V1 to discover `user_id`, then fires V2,
+          Followers, and Following concurrently on the persistent `_io_pool`.
         """
         if self.use_simulation:
             info = self._simulate_user_info(username)
             followers, following = self.get_connections(username, info["user_id"], mode=mode, log_fn=log_fn)
+            return info, followers, following
+
+        clean_known_uid = str(known_user_id or "").strip()
+        if clean_known_uid:
+            v1_future = self._io_pool.submit(self.get_user_info, username, False)
+            v2_future = self._io_pool.submit(self._fetch_v2_raw, clean_known_uid)
+            conn_future = self._io_pool.submit(self.get_connections, username, clean_known_uid, mode, log_fn)
+
+            info = v1_future.result()
+            if not info:
+                return None, [], []
+
+            actual_username = info["username"]
+            user_id = info["user_id"]
+            user_data = info["raw_data"]
+
+            if user_id == clean_known_uid:
+                v2_data = v2_future.result()
+                followers, following = conn_future.result()
+                enriched_data = self._merge_v2_into_user_data(user_data, v2_data)
+            else:
+                v2_f2 = self._io_pool.submit(self._enrich_with_v2_user_data, user_data, user_id)
+                conn_f2 = self._io_pool.submit(self.get_connections, actual_username, user_id, mode, log_fn)
+                enriched_data = v2_f2.result()
+                followers, following = conn_f2.result()
+
+            best_streak = extract_best_streak(enriched_data, fallback=info["streak"])
+            enriched_data["streak"] = best_streak
+            info["streak"] = best_streak
+            info["raw_data"] = enriched_data
             return info, followers, following
 
         info = self.get_user_info(username, enrich_v2=False)
@@ -221,11 +269,10 @@ class DuolingoClient:
         user_id = info["user_id"]
         user_data = info["raw_data"]
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            v2_future = pool.submit(self._enrich_with_v2_user_data, user_data, user_id)
-            conn_future = pool.submit(self.get_connections, actual_username, user_id, mode, log_fn)
-            enriched_data = v2_future.result()
-            followers, following = conn_future.result()
+        v2_future = self._io_pool.submit(self._enrich_with_v2_user_data, user_data, user_id)
+        conn_future = self._io_pool.submit(self.get_connections, actual_username, user_id, mode, log_fn)
+        enriched_data = v2_future.result()
+        followers, following = conn_future.result()
 
         best_streak = extract_best_streak(enriched_data, fallback=info["streak"])
         enriched_data["streak"] = best_streak
@@ -376,7 +423,7 @@ class DuolingoClient:
             last_status = None
             for url in candidate_urls:
                 try:
-                    resp = self.session.get(url, timeout=8)
+                    resp = self.session.get(url, timeout=6)
                     last_status = resp.status_code
                     if resp.status_code == 200:
                         data = resp.json()
@@ -411,10 +458,19 @@ class DuolingoClient:
                         log_fn(f"  -> Warning querying {kind}: {e}")
             return kind, [], last_status
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(_fetch_kind, k) for k in kinds_to_fetch]
-            for fut in futures:
-                kind, extracted_list, last_status = fut.result()
+        if len(kinds_to_fetch) == 1:
+            kind, extracted_list, last_status = _fetch_kind(kinds_to_fetch[0])
+            results[kind] = extracted_list
+            if not extracted_list and last_status in (401, 403) and log_fn:
+                log_fn(
+                    f"  -> [HTTP {last_status}] Duolingo rejected authentication for {kind}. "
+                    f"Please check that your JWT token is valid and not expired."
+                )
+        elif len(kinds_to_fetch) == 2:
+            fut_a = self._io_pool.submit(_fetch_kind, kinds_to_fetch[0])
+            kind_b, list_b, status_b = _fetch_kind(kinds_to_fetch[1])
+            kind_a, list_a, status_a = fut_a.result()
+            for kind, extracted_list, last_status in ((kind_a, list_a, status_a), (kind_b, list_b, status_b)):
                 results[kind] = extracted_list
                 if not extracted_list and last_status in (401, 403) and log_fn:
                     log_fn(

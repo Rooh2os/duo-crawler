@@ -277,14 +277,14 @@ class DiscordCommandRouter:
             if not args:
                 return _reply(
                     "⚡ Parallel Crawler Threads",
-                    f"Currently using **`{cfg.get('crawl_workers', 4)}`** parallel worker threads."
+                    f"Currently using **`{cfg.get('crawl_workers', 8)}`** parallel worker threads (1–64)."
                 )
             try:
-                w = max(1, min(16, int(args[0])))
+                w = max(1, min(64, int(args[0])))
                 self.backend.update_settings({"crawl_workers": w})
-                return _reply("⚡ Parallel Threads Updated", f"Crawler worker threads set to **`{w}`** (1–16).")
+                return _reply("⚡ Parallel Threads Updated", f"Crawler worker threads set to **`{w}`** (1–64).")
             except ValueError:
-                return _reply("⚠️ Invalid Thread Count", f"Usage: `{prefix} threads <1-16>`", color=0xFF4B4B)
+                return _reply("⚠️ Invalid Thread Count", f"Usage: `{prefix} threads <1-64>`", color=0xFF4B4B)
 
         if sub == "infinite":
             if not args:

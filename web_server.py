@@ -7,6 +7,7 @@ to the CrawlerWebBackend and its enabled plugins.
 Outputs structured HTTP access and web server event logs to stdout for `docker logs`.
 """
 
+import gzip
 import json
 import os
 import time
@@ -47,7 +48,6 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         client_ip = self._get_client_ip()
 
-        # Avoid flooding docker logs with 750ms /api/status polls unless it's a new client IP or error
         if path == "/api/status" and status_code < 400:
             if client_ip not in self._seen_ui_clients:
                 self._seen_ui_clients.add(client_ip)
@@ -58,7 +58,6 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
                 )
             return
 
-        # Suppress empty idle worker polls on /api/cluster/lease so docker logs stays clean
         if path == "/api/cluster/lease" and note == "leased=0" and status_code < 400:
             return
 
@@ -90,9 +89,14 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
             return {}
-        raw = self.rfile.read(length).decode("utf-8")
+        raw_bytes = self.rfile.read(length)
+        if (self.headers.get("Content-Encoding") or "").lower() == "gzip":
+            try:
+                raw_bytes = gzip.decompress(raw_bytes)
+            except Exception:
+                pass
         try:
-            return json.loads(raw)
+            return json.loads(raw_bytes.decode("utf-8"))
         except Exception:
             return {}
 
@@ -360,7 +364,7 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
                     "db_users": self.backend.cached_db_users,
                     "db_edges": self.backend.cached_db_edges
                 })
-                self.backend.log(f"[{'✔' if ok else '!'}] Discord Webhook Test: {msg}")
+                self.backend.log(f"[{'✔' if ok else '!'}] Discord Connection Test: {msg}")
                 self._send_json({"ok": ok, "message": msg})
                 self._log_http_event(200, start_ts, note=f"Discord test (ok={ok})")
                 return
@@ -416,6 +420,26 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
                     200, start_ts,
                     note=f"Worker '{worker_name}' submitted {res.get('committed', 0)} crawled profiles"
                 )
+                return
+            if path == "/api/cluster/wake":
+                payload = self._read_json_body()
+                secret = (self.backend.settings.get("cluster_secret") or "").strip()
+                if secret and (payload.get("secret") or "").strip() != secret:
+                    self._send_json({"ok": False, "message": "Invalid cluster secret"}, status=403)
+                    return
+                self.backend.cluster.wake_local_worker()
+                self._send_json({"ok": True, "message": "Worker node woken by Primary Server."})
+                self._log_http_event(200, start_ts, note="Worker node woken by Primary Server")
+                return
+            if path == "/api/cluster/sleep":
+                payload = self._read_json_body()
+                secret = (self.backend.settings.get("cluster_secret") or "").strip()
+                if secret and (payload.get("secret") or "").strip() != secret:
+                    self._send_json({"ok": False, "message": "Invalid cluster secret"}, status=403)
+                    return
+                self.backend.cluster.pause_local_worker(manual=False)
+                self._send_json({"ok": True, "message": "Worker node returned to standby."})
+                self._log_http_event(200, start_ts, note="Worker node returned to standby by Primary Server")
                 return
             if path == "/api/cluster/test":
                 ok, msg = self.backend.cluster.test_primary_connection()

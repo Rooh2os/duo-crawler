@@ -2,10 +2,11 @@
 """
 Discord Webhook & Two-Way Interactive Command Manager
 =====================================================
-Provides:
-  1. Richly formatted Discord Embeds for all outgoing activity logs, errors,
-     milestones, start/stop events, and periodic crawl progress updates.
-  2. Configurable log verbosity levels:
+Provides universal Discord notifications and two-way control:
+  1. Universal Delivery: All status embeds, periodic progress reports, milestones,
+     and batched activity logs are posted to BOTH the Outgoing Webhook and the
+     Discord Bot Channel when both are configured (or to whichever one is set).
+  2. Richly formatted Discord Embeds across 5 configurable log verbosity levels:
        - 'off'        : No automatic logs sent (commands & manual pushes only)
        - 'errors'     : Errors and warnings only (Red embeds)
        - 'milestones' : Crawl start/pause/finish, depth completions & periodic updates
@@ -54,7 +55,7 @@ class _MiniTLSWebSocket:
             f"Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"
             f"Sec-WebSocket-Version: 13\r\n"
-            f"User-Agent: DuolingoNetworkCrawler/2.2\r\n\r\n"
+            f"User-Agent: DuolingoNetworkCrawler/2.3\r\n\r\n"
         )
         self.sock.sendall(req.encode("ascii"))
         header_data = b""
@@ -128,16 +129,17 @@ class _MiniTLSWebSocket:
 
 class DiscordManager:
     """
-    Manages rate-limit-safe outgoing Discord webhook rich embeds, periodic progress
-    updates, native Discord `/` Slash Commands (via Gateway + REST Interactions),
-    and polls a Discord channel for text commands.
+    Manages universal rate-limit-safe outgoing Discord rich embeds (posting to both
+    Webhook and Bot Channel whenever both are configured), periodic progress updates,
+    native Discord `/` Slash Commands (via Gateway + REST Interactions), and channel
+    command polling.
     """
 
     LOG_LEVEL_DESCRIPTIONS = {
-        "off": "Off (Only send manual status pushes & command replies)",
-        "errors": "Errors & Warnings Only ([!], HTTP errors, failures)",
-        "milestones": "Milestones & Periodic Updates (Start, Stop, Depth Completed, Periodic Progress)",
-        "normal": "Normal (Rich activity embeds for every inspected profile + milestones)",
+        "off": "Off (No automatic logs sent to Discord)",
+        "errors": "Errors & Warnings Only (HTTP 401/403, lookup errors)",
+        "milestones": "Milestones & Periodic Updates (Start, pause, depth completed, periodic progress)",
+        "normal": "Normal (Every crawled profile + follower/following counts)",
         "verbose": "Verbose (Every single log event including cached pass-overs)"
     }
 
@@ -177,9 +179,9 @@ class DiscordManager:
                 {
                     "type": 1,
                     "name": "threads",
-                    "description": "Set number of parallel crawler worker threads (1-16)",
+                    "description": "Set number of parallel crawler worker threads (1-64)",
                     "options": [
-                        {"type": 4, "name": "count", "description": "Worker threads between 1 and 16", "required": True}
+                        {"type": 4, "name": "count", "description": "Worker threads between 1 and 64", "required": True}
                     ]
                 },
                 {
@@ -314,9 +316,9 @@ class DiscordManager:
         },
         {
             "name": "threads",
-            "description": "Set number of parallel Duolingo Crawler threads (1-16)",
+            "description": "Set number of parallel Duolingo Crawler threads (1-64)",
             "options": [
-                {"type": 4, "name": "count", "description": "Worker threads between 1 and 16", "required": True}
+                {"type": 4, "name": "count", "description": "Worker threads between 1 and 64", "required": True}
             ]
         }
     ]
@@ -344,7 +346,7 @@ class DiscordManager:
 
         self.session = requests.Session()
         self.session.headers.update({
-            "User-Agent": "DuolingoNetworkCrawler/2.2"
+            "User-Agent": "DuolingoNetworkCrawler/2.3"
         })
 
         self._log_queue = queue.Queue()
@@ -382,6 +384,7 @@ class DiscordManager:
         self.periodic_enabled = bool(periodic_enabled)
         self.periodic_interval_sec = max(15, int(periodic_interval_sec or 120))
         self.periodic_profiles = max(0, int(periodic_profiles or 0))
+
         self.commands_enabled = bool(commands_enabled)
         self.bot_token = self._clean_bot_token(bot_token)
         new_channel = (channel_id or "").strip()
@@ -396,6 +399,172 @@ class DiscordManager:
             self._registered_slash_signature = sig
             threading.Thread(target=self.register_slash_commands, daemon=True).start()
 
+    def _resolve_application_id(self):
+        """Resolves the Discord Application ID from the Bot Token or /oauth2/applications/@me."""
+        if not self.bot_token:
+            return None
+        try:
+            first_part = self.bot_token.split(".")[0]
+            pad = "=" * ((4 - len(first_part) % 4) % 4)
+            decoded = base64.urlsafe_b64decode(first_part + pad).decode("utf-8").strip()
+            if decoded.isdigit():
+                return decoded
+        except Exception:
+            pass
+        try:
+            resp = self.session.get(
+                "https://discord.com/api/v10/oauth2/applications/@me",
+                headers={"Authorization": f"Bot {self.bot_token}"},
+                timeout=8
+            )
+            if resp.status_code == 200:
+                return str(resp.json().get("id") or "")
+        except Exception:
+            pass
+        return None
+
+    def register_slash_commands(self):
+        """
+        Registers native Discord `/` Slash Commands (`/duo` + shortcut commands `/status`, `/start`, etc.)
+        both on the specific Guild (instant 0-second propagation) and Globally.
+        """
+        if not self.bot_token:
+            return False, "Please enter your Discord Bot Token first."
+
+        app_id = self._resolve_application_id()
+        if not app_id:
+            return False, "Could not resolve Discord Application ID from Bot Token."
+
+        headers = {"Authorization": f"Bot {self.bot_token}", "Content-Type": "application/json"}
+        guild_id = None
+
+        if self.channel_id:
+            try:
+                ch_resp = self.session.get(
+                    f"https://discord.com/api/v10/channels/{self.channel_id}",
+                    headers=headers,
+                    timeout=8
+                )
+                if ch_resp.status_code == 200:
+                    guild_id = ch_resp.json().get("guild_id")
+            except Exception:
+                pass
+
+        if guild_id:
+            try:
+                g_resp = self.session.put(
+                    f"https://discord.com/api/v10/applications/{app_id}/guilds/{guild_id}/commands",
+                    headers=headers,
+                    json=self.SLASH_COMMAND_DEFINITIONS,
+                    timeout=10
+                )
+                if g_resp.status_code in (200, 201):
+                    msg = f"✔ Registered Discord `/` Slash Commands (`/duo`, `/status`, `/start`, `/stop`, `/resume`, `/user`) in Guild {guild_id}!"
+                    if self.backend:
+                        self.backend.log(f"[🤖 Discord] {msg}")
+                    return True, msg
+                return False, f"Discord Guild Slash Command registration returned HTTP {g_resp.status_code}: {g_resp.text[:160]}"
+            except Exception as e:
+                return False, f"Error registering Guild Slash Commands: {e}"
+
+        try:
+            gl_resp = self.session.put(
+                f"https://discord.com/api/v10/applications/{app_id}/commands",
+                headers=headers,
+                json=self.SLASH_COMMAND_DEFINITIONS,
+                timeout=10
+            )
+            if gl_resp.status_code in (200, 201):
+                msg = "✔ Registered Global Discord `/` Slash Commands (`/duo`, `/status`, `/start`, etc.)!"
+                if self.backend:
+                    self.backend.log(f"[🤖 Discord] {msg}")
+                return True, msg
+            return False, f"Discord Global Slash Command registration returned HTTP {gl_resp.status_code}: {gl_resp.text[:160]}"
+        except Exception as e:
+            return False, f"Error registering Global Slash Commands: {e}"
+
+    def _handle_slash_interaction(self, interaction):
+        """
+        Handles an incoming `INTERACTION_CREATE` event from the Discord Gateway WebSocket
+        when a user runs a native `/` slash command in Discord.
+        """
+        if not isinstance(interaction, dict) or interaction.get("type") != 2:
+            return
+
+        inter_id = interaction.get("id")
+        inter_token = interaction.get("token")
+        inter_channel_id = str(interaction.get("channel_id") or "")
+        app_id = interaction.get("application_id") or self._resolve_application_id()
+        data = interaction.get("data") or {}
+        cmd_name = (data.get("name") or "").lower()
+        options = data.get("options") or []
+
+        member = interaction.get("member") or {}
+        user = member.get("user") or interaction.get("user") or {}
+        author_name = user.get("global_name") or user.get("username") or "DiscordUser"
+
+        # 1. Immediately acknowledge the slash command (Type 5 = Deferred Channel Message)
+        try:
+            self.session.post(
+                f"https://discord.com/api/v10/interactions/{inter_id}/{inter_token}/callback",
+                json={"type": 5},
+                timeout=5
+            )
+        except Exception:
+            pass
+
+        # 2. Convert the slash command payload into our canonical '/duo <subcommand> [args]' string
+        if cmd_name == "duo" and options:
+            sub_opt = options[0]
+            sub_name = sub_opt.get("name", "help")
+            sub_args = [str(o.get("value")) for o in (sub_opt.get("options") or []) if o.get("value") is not None]
+            cmd_text = f"/duo {sub_name} {' '.join(sub_args)}".strip()
+        else:
+            top_args = [str(o.get("value")) for o in options if o.get("value") is not None]
+            cmd_text = f"/duo {cmd_name} {' '.join(top_args)}".strip()
+
+        # 3. Execute the command
+        res = self.backend.discord_commands.handle_command(
+            cmd_text, author_name=author_name, post_to_channel=False
+        )
+
+        embed = {
+            "title": res.get("title", "🦉 Duolingo Crawler"),
+            "description": res.get("description", ""),
+            "color": res.get("color", 0x58CC02),
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        }
+        if res.get("fields"):
+            embed["fields"] = res["fields"]
+        if self.backend is not None:
+            embed["footer"] = {
+                "text": (
+                    f"Depth {self.backend.current_depth} Queue: {self.backend.queue_current_depth:,} "
+                    f"(Total Queue: {self.backend.queue_size:,}) | "
+                    f"DB: {self.backend.cached_db_users:,} Users • {self.backend.cached_db_edges:,} Follows"
+                )
+            }
+
+        # 4. Deliver the Rich Embed to the Slash Command Interaction response
+        patched_ok = False
+        try:
+            p_resp = self.session.patch(
+                f"https://discord.com/api/v10/webhooks/{app_id}/{inter_token}/messages/@original",
+                json={"embeds": [embed]},
+                timeout=8
+            )
+            patched_ok = p_resp.status_code in (200, 204)
+        except Exception:
+            pass
+
+        # 5. Universal mirror: also post to the Webhook (if configured) and the Bot Channel
+        #    (if the slash command was run in a different channel or if the interaction patch failed)
+        skip_ch = inter_channel_id if patched_ok else None
+        self._post_payload_to_discord(
+            {"username": "Duolingo Crawler", "embeds": [embed]},
+            skip_bot_channel_id=skip_ch
+        )
+
     def reset_periodic_timer(self):
         """Resets the periodic update countdown when a crawl starts or resumes."""
         self._last_periodic_ts = time.time()
@@ -403,8 +572,6 @@ class DiscordManager:
     def classify_log_message(self, raw_message):
         """
         Categorizes a crawler log line into ('ignore_in_batch', 'errors', 'milestones', 'normal', 'verbose').
-        Lines that already trigger dedicated rich milestone embeds (like '====' headers)
-        are marked 'ignore_in_batch' so they don't duplicate.
         """
         msg = (raw_message or "").strip()
         if not msg or msg.startswith("===="):
@@ -413,7 +580,6 @@ class DiscordManager:
         dedicated_embed_prefixes = (
             "Starting new crawl from:",
             "Resuming crawl originally started from:",
-            "Restored Checkpoint:",
             "Direction:",
             "Order Mode:",
             "Live Gephi Stream:",
@@ -466,10 +632,7 @@ class DiscordManager:
 
     @staticmethod
     def format_log_entry_markdown(formatted_line, raw_message=""):
-        """
-        Converts a raw crawler log line into a clean, readable Discord Markdown bullet
-        for rich activity embeds.
-        """
+        """Converts a raw crawler log line into a clean Discord Markdown bullet."""
         ts_match = re.match(r"^\[(\d{2}:\d{2}:\d{2})\]\s*(.*)$", formatted_line.strip())
         if ts_match:
             ts_str, body = ts_match.group(1), ts_match.group(2).strip()
@@ -514,7 +677,7 @@ class DiscordManager:
             self._log_queue.put((category, md_line))
 
     def enqueue_embed(self, title, description="", color=0x58CC02, fields=None, thumbnail_url="", footer_text=""):
-        """Queues a rich Discord Embed for immediate delivery."""
+        """Queues a rich Discord Embed for universal delivery to Webhook and/or Bot Channel."""
         if not self.webhook_url and not (self.bot_token and self.channel_id):
             return
         embed = {
@@ -539,48 +702,89 @@ class DiscordManager:
             }
         self._embed_queue.put(embed)
 
-    def _post_payload_to_discord(self, payload):
+    def _post_payload_to_discord(self, payload, skip_bot_channel_id=None):
         """
-        Sends a message or embed payload to Discord via the configured Webhook URL,
-        or falls back to the Bot Token + Channel ID REST endpoint if no Webhook URL is set.
+        Universal Discord Dispatcher:
+        Posts the given message/embed payload to BOTH the configured Discord Webhook URL
+        AND the configured Discord Bot Channel (if both are set), or to whichever one is configured.
         """
-        if self.webhook_url:
+        has_webhook = bool(self.webhook_url)
+        has_bot = bool(self.bot_token and self.channel_id)
+
+        if not has_webhook and not has_bot:
+            return False, "Neither a Discord Webhook URL nor Bot Token + Channel ID is configured."
+
+        successes = []
+        errors = []
+
+        # 1. Deliver to Outgoing Discord Webhook (if configured)
+        if has_webhook:
             try:
                 resp = self.session.post(self.webhook_url, json=payload, timeout=8)
                 if resp.status_code in (200, 204):
-                    return True, "Sent via Discord Webhook."
-                if resp.status_code == 429:
+                    successes.append("Discord Webhook")
+                elif resp.status_code == 429:
                     retry_after = float(resp.json().get("retry_after", 1.5))
                     time.sleep(min(retry_after, 5.0))
                     resp2 = self.session.post(self.webhook_url, json=payload, timeout=8)
                     if resp2.status_code in (200, 204):
-                        return True, "Sent via Discord Webhook after rate-limit wait."
-                return False, f"Webhook HTTP {resp.status_code}: {resp.text[:160]}"
+                        successes.append("Discord Webhook")
+                    else:
+                        errors.append(f"Webhook HTTP {resp2.status_code}: {resp2.text[:120]}")
+                else:
+                    errors.append(f"Webhook HTTP {resp.status_code}: {resp.text[:120]}")
             except Exception as e:
-                return False, f"Webhook error: {e}"
+                errors.append(f"Webhook error: {e}")
 
-        if self.bot_token and self.channel_id:
+        # 2. Deliver to Discord Bot Channel API (if configured and not already delivered via interaction)
+        if has_bot and str(self.channel_id) != str(skip_bot_channel_id or ""):
             url = f"https://discord.com/api/v10/channels/{self.channel_id}/messages"
             headers = {"Authorization": f"Bot {self.bot_token}"}
+            bot_payload = {k: v for k, v in payload.items() if k in ("content", "embeds", "components")}
             try:
-                resp = self.session.post(url, json=payload, headers=headers, timeout=8)
+                resp = self.session.post(url, json=bot_payload, headers=headers, timeout=8)
                 if resp.status_code in (200, 201):
-                    return True, "Sent via Discord Bot Channel API."
-                return False, f"Bot API HTTP {resp.status_code}: {resp.text[:160]}"
+                    successes.append("Discord Bot Channel")
+                elif resp.status_code == 429:
+                    retry_after = float(resp.json().get("retry_after", 1.5))
+                    time.sleep(min(retry_after, 5.0))
+                    resp2 = self.session.post(url, json=bot_payload, headers=headers, timeout=8)
+                    if resp2.status_code in (200, 201):
+                        successes.append("Discord Bot Channel")
+                    else:
+                        errors.append(f"Bot API HTTP {resp2.status_code}: {resp2.text[:120]}")
+                else:
+                    errors.append(f"Bot API HTTP {resp.status_code}: {resp.text[:120]}")
             except Exception as e:
-                return False, f"Bot API error: {e}"
+                errors.append(f"Bot API error: {e}")
 
-        return False, "Neither a Discord Webhook URL nor Bot Token + Channel ID is configured."
+        if successes:
+            msg = f"Sent via {' & '.join(successes)}."
+            if errors:
+                msg += f" (Warning: {'; '.join(errors)})"
+            return True, msg
+
+        if errors:
+            return False, " | ".join(errors)
+        return True, "Delivered via Discord Interaction."
 
     def send_test_message(self, stats_dict=None):
-        """Sends an immediate test embed to verify the Discord Webhook or Bot setup."""
+        """Sends an immediate test embed universally to the Discord Webhook and/or Bot Channel."""
         stats = stats_dict or {}
         periodic_summary = (
             f"Every `{self.periodic_interval_sec}s`"
             + (f" or `{self.periodic_profiles}` profiles" if self.periodic_profiles > 0 else "")
             if self.periodic_enabled else "`Disabled`"
         )
+        targets_active = []
+        if self.webhook_url:
+            targets_active.append("Webhook")
+        if self.bot_token and self.channel_id:
+            targets_active.append("Bot Channel")
+        targets_str = " + ".join(targets_active) if targets_active else "None"
+
         fields = [
+            {"name": "📡 Active Targets", "value": f"`{targets_str}`", "inline": True},
             {"name": "🔊 Log Verbosity", "value": f"`{self.log_level.upper()}`", "inline": True},
             {"name": "⏱️ Periodic Updates", "value": periodic_summary, "inline": True},
             {"name": "🤖 Slash Commands", "value": f"`{'ENABLED' if self.commands_enabled else 'DISABLED'}` (`/duo help`)", "inline": True},
@@ -589,8 +793,8 @@ class DiscordManager:
         embed = {
             "title": "🦉 Duolingo Network Crawler — Discord Connected!",
             "description": (
-                "Your Home Server crawler is linked to Discord with **Rich Embed Formatting**.\n"
-                "Type `/duo help` in your channel (if Slash Commands are enabled) to control the crawler interactively."
+                "Your Home Server crawler is linked to Discord with **Universal Rich Embed Delivery**.\n"
+                "All updates post automatically to your configured Webhook and/or Bot Channel."
             ),
             "color": 0x58CC02,
             "fields": fields,
@@ -599,7 +803,7 @@ class DiscordManager:
         return self._post_payload_to_discord({"username": "Duolingo Crawler", "embeds": [embed]})
 
     def send_embed_sync(self, title, description="", color=0x1CB0F6, fields=None, thumbnail_url=""):
-        """Synchronously posts a rich embed to Discord and returns (ok, msg)."""
+        """Synchronously posts a rich embed universally to Discord (Webhook + Bot) and returns (ok, msg)."""
         embed = {
             "title": title,
             "description": description,
@@ -705,161 +909,6 @@ class DiscordManager:
                 pass
             time.sleep(2.0)
 
-    def _resolve_application_id(self):
-        """Resolves the Discord Application ID from the Bot Token or /oauth2/applications/@me."""
-        if not self.bot_token:
-            return None
-        try:
-            first_part = self.bot_token.split(".")[0]
-            pad = "=" * ((4 - len(first_part) % 4) % 4)
-            decoded = base64.urlsafe_b64decode(first_part + pad).decode("utf-8").strip()
-            if decoded.isdigit():
-                return decoded
-        except Exception:
-            pass
-        try:
-            resp = self.session.get(
-                "https://discord.com/api/v10/oauth2/applications/@me",
-                headers={"Authorization": f"Bot {self.bot_token}"},
-                timeout=8
-            )
-            if resp.status_code == 200:
-                return str(resp.json().get("id") or "")
-        except Exception:
-            pass
-        return None
-
-    def register_slash_commands(self):
-        """
-        Registers native Discord `/` Slash Commands (`/duo` + shortcut commands `/status`, `/start`, etc.)
-        both on the specific Guild (instant 0-second propagation) and Globally.
-        """
-        if not self.bot_token:
-            return False, "Please enter your Discord Bot Token first."
-
-        app_id = self._resolve_application_id()
-        if not app_id:
-            return False, "Could not resolve Discord Application ID from Bot Token."
-
-        headers = {"Authorization": f"Bot {self.bot_token}", "Content-Type": "application/json"}
-        guild_id = None
-
-        if self.channel_id:
-            try:
-                ch_resp = self.session.get(
-                    f"https://discord.com/api/v10/channels/{self.channel_id}",
-                    headers=headers,
-                    timeout=8
-                )
-                if ch_resp.status_code == 200:
-                    guild_id = ch_resp.json().get("guild_id")
-            except Exception:
-                pass
-
-        if guild_id:
-            try:
-                g_resp = self.session.put(
-                    f"https://discord.com/api/v10/applications/{app_id}/guilds/{guild_id}/commands",
-                    headers=headers,
-                    json=self.SLASH_COMMAND_DEFINITIONS,
-                    timeout=10
-                )
-                if g_resp.status_code in (200, 201):
-                    msg = f"✔ Registered Discord `/` Slash Commands (`/duo`, `/status`, `/start`, `/stop`, `/resume`, `/user`) in Guild {guild_id}!"
-                    if self.backend:
-                        self.backend.log(f"[🤖 Discord] {msg}")
-                    return True, msg
-                return False, f"Discord Guild Slash Command registration returned HTTP {g_resp.status_code}: {g_resp.text[:160]}"
-            except Exception as e:
-                return False, f"Error registering Guild Slash Commands: {e}"
-
-        try:
-            gl_resp = self.session.put(
-                f"https://discord.com/api/v10/applications/{app_id}/commands",
-                headers=headers,
-                json=self.SLASH_COMMAND_DEFINITIONS,
-                timeout=10
-            )
-            if gl_resp.status_code in (200, 201):
-                msg = "✔ Registered Global Discord `/` Slash Commands (`/duo`, `/status`, `/start`, etc.)!"
-                if self.backend:
-                    self.backend.log(f"[🤖 Discord] {msg}")
-                return True, msg
-            return False, f"Discord Global Slash Command registration returned HTTP {gl_resp.status_code}: {gl_resp.text[:160]}"
-        except Exception as e:
-            return False, f"Error registering Global Slash Commands: {e}"
-
-    def _handle_slash_interaction(self, interaction):
-        """
-        Handles an incoming `INTERACTION_CREATE` event from the Discord Gateway WebSocket
-        when a user runs a native `/` slash command in Discord.
-        """
-        if not isinstance(interaction, dict) or interaction.get("type") != 2:
-            return
-
-        inter_id = interaction.get("id")
-        inter_token = interaction.get("token")
-        app_id = interaction.get("application_id") or self._resolve_application_id()
-        data = interaction.get("data") or {}
-        cmd_name = (data.get("name") or "").lower()
-        options = data.get("options") or []
-
-        member = interaction.get("member") or {}
-        user = member.get("user") or interaction.get("user") or {}
-        author_name = user.get("global_name") or user.get("username") or "DiscordUser"
-
-        # 1. Immediately acknowledge the slash command (Type 5 = Deferred Channel Message)
-        try:
-            self.session.post(
-                f"https://discord.com/api/v10/interactions/{inter_id}/{inter_token}/callback",
-                json={"type": 5},
-                timeout=5
-            )
-        except Exception:
-            pass
-
-        # 2. Convert the slash command payload into our canonical '/duo <subcommand> [args]' string
-        if cmd_name == "duo" and options:
-            sub_opt = options[0]
-            sub_name = sub_opt.get("name", "help")
-            sub_args = [str(o.get("value")) for o in (sub_opt.get("options") or []) if o.get("value") is not None]
-            cmd_text = f"/duo {sub_name} {' '.join(sub_args)}".strip()
-        else:
-            top_args = [str(o.get("value")) for o in options if o.get("value") is not None]
-            cmd_text = f"/duo {cmd_name} {' '.join(top_args)}".strip()
-
-        # 3. Execute the command without posting a duplicate webhook message
-        res = self.backend.discord_commands.handle_command(
-            cmd_text, author_name=author_name, post_to_channel=False
-        )
-
-        embed = {
-            "title": res.get("title", "🦉 Duolingo Crawler"),
-            "description": res.get("description", ""),
-            "color": res.get("color", 0x58CC02),
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        }
-        if res.get("fields"):
-            embed["fields"] = res["fields"]
-        if self.backend is not None:
-            embed["footer"] = {
-                "text": (
-                    f"Depth {self.backend.current_depth} Queue: {self.backend.queue_current_depth:,} "
-                    f"(Total Queue: {self.backend.queue_size:,}) | "
-                    f"DB: {self.backend.cached_db_users:,} Users • {self.backend.cached_db_edges:,} Follows"
-                )
-            }
-
-        # 4. Deliver the Rich Embed directly to the Slash Command Interaction response
-        try:
-            self.session.patch(
-                f"https://discord.com/api/v10/webhooks/{app_id}/{inter_token}/messages/@original",
-                json={"embeds": [embed]},
-                timeout=8
-            )
-        except Exception:
-            pass
-
     def _gateway_slash_loop(self):
         """
         Maintains a lightweight Discord Gateway WebSocket connection (`intents: 1`, zero privileged
@@ -887,7 +936,6 @@ class DiscordManager:
                 hb_interval = float(hello["d"]["heartbeat_interval"]) / 1000.0
                 last_seq = None
 
-                # Identify with intents=1 (GUILDS only — no privileged intents needed for slash commands)
                 ws.send_json({
                     "op": 2,
                     "d": {
@@ -919,10 +967,10 @@ class DiscordManager:
                     if pkt.get("s") is not None:
                         last_seq = pkt.get("s")
 
-                    if op == 1:  # Immediate heartbeat request
+                    if op == 1:
                         ws.send_json({"op": 1, "d": last_seq})
                         last_hb = time.time()
-                    elif op == 7 or op == 9:  # Reconnect / Invalid Session
+                    elif op == 7 or op == 9:
                         break
                     elif op == 0 and pkt.get("t") == "INTERACTION_CREATE":
                         threading.Thread(
@@ -939,8 +987,8 @@ class DiscordManager:
 
     def _command_poller_loop(self):
         """
-        Polls the configured Discord channel for commands starting with self.command_prefix.
-        Works inside a home server Docker container behind NAT without port forwarding.
+        Polls the configured Discord channel for text commands starting with `self.command_prefix`
+        (e.g., `/duo status`, `!duo start username`) every 3.5 seconds when `commands_enabled` is True.
         """
         while True:
             try:
@@ -949,46 +997,40 @@ class DiscordManager:
                     and self.bot_token
                     and self.channel_id
                     and self.backend is not None
+                    and self.backend.plugins.is_enabled("discord")
                 ):
                     self._poll_channel_once()
             except Exception:
                 pass
-            time.sleep(2.5)
+            time.sleep(3.5)
 
     def _poll_channel_once(self):
-        url = f"https://discord.com/api/v10/channels/{self.channel_id}/messages"
+        url = f"https://discord.com/api/v10/channels/{self.channel_id}/messages?limit=6"
+        if self._last_seen_message_id and self._last_polled_channel == self.channel_id:
+            url += f"&after={self._last_seen_message_id}"
+
         headers = {"Authorization": f"Bot {self.bot_token}"}
-
-        if self._last_polled_channel != self.channel_id or self._last_seen_message_id is None:
-            resp = self.session.get(f"{url}?limit=1", headers=headers, timeout=8)
-            if resp.status_code == 200:
-                msgs = resp.json()
-                self._last_polled_channel = self.channel_id
-                if isinstance(msgs, list) and msgs:
-                    self._last_seen_message_id = str(msgs[0].get("id"))
-                else:
-                    self._last_seen_message_id = "0"
-            return
-
-        query_url = f"{url}?limit=10"
-        if self._last_seen_message_id and self._last_seen_message_id != "0":
-            query_url += f"&after={self._last_seen_message_id}"
-
-        resp = self.session.get(query_url, headers=headers, timeout=8)
+        resp = self.session.get(url, headers=headers, timeout=8)
         if resp.status_code != 200:
             return
 
         messages = resp.json()
         if not isinstance(messages, list) or not messages:
+            self._last_polled_channel = self.channel_id
+            return
+
+        if self._last_seen_message_id is None or self._last_polled_channel != self.channel_id:
+            self._last_seen_message_id = str(messages[0].get("id"))
+            self._last_polled_channel = self.channel_id
             return
 
         for msg in reversed(messages):
-            msg_id = str(msg.get("id") or "")
+            msg_id = str(msg.get("id", ""))
             if msg_id:
                 self._last_seen_message_id = msg_id
 
             author = msg.get("author") or {}
-            if author.get("bot") or msg.get("webhook_id"):
+            if author.get("bot"):
                 continue
 
             content = (msg.get("content") or "").strip()

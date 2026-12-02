@@ -63,6 +63,8 @@ class DatabaseManager:
         self._existing_users_set = set()
         # In-memory set of lowercase usernames that have already been fully crawled (for O(1) negative cache checks)
         self._crawled_users_set = set()
+        # In-memory map of lowercase username -> user_id string so the crawler can skip the V1 lookup RTT
+        self._user_id_map = {}
         # Incremental O(1) counters so get_counts() never runs a full B-tree scan during crawling
         self._total_users_count = 0
         self._total_edges_count = 0
@@ -83,6 +85,8 @@ class DatabaseManager:
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA temp_store=MEMORY")
+            cursor.execute("PRAGMA wal_autocheckpoint=4000")
+            cursor.execute("PRAGMA busy_timeout=30000")
             # 256MB RAM cache + 512MB mmap so multi-million-edge B-trees stay in RAM
             cursor.execute("PRAGMA cache_size=-256000")
             cursor.execute("PRAGMA mmap_size=536870912")
@@ -144,6 +148,7 @@ class DatabaseManager:
             cursor.execute("""
                 SELECT
                     LOWER(username),
+                    user_id,
                     (user_id IS NOT NULL AND user_id != '' AND raw_json IS NOT NULL),
                     CASE
                         WHEN is_crawled = 1 THEN 1
@@ -157,17 +162,20 @@ class DatabaseManager:
             self._known_summary_users.clear()
             self._existing_users_set.clear()
             self._crawled_users_set.clear()
+            self._user_id_map.clear()
             row_count = 0
             # Stream row-by-row with fetchmany() instead of fetchall() to keep RAM usage flat
             while True:
                 rows = cursor.fetchmany(25000)
                 if not rows:
                     break
-                for low_u, has_summary, is_cr in rows:
+                for low_u, uid, has_summary, is_cr in rows:
                     row_count += 1
                     if not low_u:
                         continue
                     self._existing_users_set.add(low_u)
+                    if uid:
+                        self._user_id_map[low_u] = str(uid)
                     if has_summary:
                         self._known_summary_users.add(low_u)
                     if is_cr:
@@ -184,6 +192,16 @@ class DatabaseManager:
                 f"({len(self._crawled_users_set):,} fully crawled) & "
                 f"{self._total_edges_count:,} follow arrows loaded."
             )
+
+    def get_known_user_id(self, username):
+        """
+        O(1) RAM lookup for a user's numeric Duolingo user_id (discovered when they
+        appeared in someone else's followers/following list). Allows the API client
+        to fetch V1, V2, followers, and following in a single parallel round-trip!
+        """
+        if not username:
+            return ""
+        return self._user_id_map.get(username.lower(), "")
 
     def save_crawl_checkpoint(self, start_username, queue, visited, queued_set=None):
         """
@@ -319,6 +337,8 @@ class DatabaseManager:
                 WHERE username = ?
             """, (username, final_id, final_streak, final_json, stored_uname))
             self._existing_users_set.add(low)
+            if final_id:
+                self._user_id_map[low] = final_id
             if final_id and final_json:
                 self._known_summary_users.add(low)
             if is_incoming_full:
@@ -334,6 +354,8 @@ class DatabaseManager:
             """, (username, final_id, int(incoming_streak), raw_json_str))
             self._total_users_count += (self._conn.total_changes - c0)
             self._existing_users_set.add(low)
+            if final_id:
+                self._user_id_map[low] = final_id
             if final_id and raw_json_str:
                 self._known_summary_users.add(low)
             if is_incoming_full:
@@ -348,31 +370,42 @@ class DatabaseManager:
 
     def save_crawl_step_batch(self, center_user, center_id, center_streak, center_raw,
                               followers_list, following_list):
+        """Commits a single crawled profile and all of its followers/following in ONE transaction."""
+        self.save_multi_crawl_steps_batch([{
+            "center_user": center_user,
+            "center_id": center_id,
+            "center_streak": center_streak,
+            "center_raw": center_raw,
+            "followers_list": followers_list,
+            "following_list": following_list
+        }])
+
+    def save_multi_crawl_steps_batch(self, steps_list):
         """
-        Commits a crawled profile and all of its followers/following in ONE transaction.
-        Uses bulk executemany() and tracks incremental row counts via total_changes
-        so we never need to run full-table COUNT(*) queries.
+        High-Throughput Bulk Transaction Commit:
+        Commits an entire batch of crawled profiles (from multi-threaded workers or
+        Tailscale Cluster submissions) and all of their followers/following in ONE
+        single SQLite transaction and ONE single WAL commit.
         """
+        if not steps_list:
+            return
+
         with self._lock:
             cursor = self._conn.cursor()
-            self._upsert_user_cursor(cursor, center_user, center_id, center_streak, center_raw)
-            cursor.execute(
-                "UPDATE users SET is_crawled = 1 WHERE LOWER(username) = LOWER(?)",
-                (center_user,)
-            )
-            self._crawled_users_set.add(center_user.lower())
-
             follow_edges = []
             new_user_rows = []
             seen_new_in_batch = set()
+            crawled_center_names = []
 
             def _process_neighbor(f_item):
                 f_name = f_item["username"]
                 f_low = f_name.lower()
+                f_uid = str(f_item.get("user_id", "") or "")
+                if f_uid and f_low not in self._user_id_map:
+                    self._user_id_map[f_low] = f_uid
                 if f_low in self._known_summary_users or f_low in seen_new_in_batch:
                     return
                 f_raw = self._compact_summary_raw(f_item.get("raw_data")) or {}
-                f_uid = str(f_item.get("user_id", "") or "")
                 f_streak = int(extract_best_streak(f_raw, 0))
                 if f_low not in self._existing_users_set:
                     raw_str = json.dumps(f_raw) if f_raw else None
@@ -384,17 +417,37 @@ class DatabaseManager:
                 else:
                     self._upsert_user_cursor(cursor, f_name, user_id=f_uid, streak=f_streak, raw_data=f_raw)
 
-            for f_item in followers_list:
-                _process_neighbor(f_item)
-                f_name = f_item["username"]
-                if f_name != center_user:
-                    follow_edges.append((f_name, center_user))
+            for step in steps_list:
+                center_user = step["center_user"]
+                center_id = step.get("center_id", "")
+                center_streak = step.get("center_streak", 0)
+                center_raw = step.get("center_raw")
+                followers_list = step.get("followers_list") or []
+                following_list = step.get("following_list") or []
 
-            for f_item in following_list:
-                _process_neighbor(f_item)
-                f_name = f_item["username"]
-                if center_user != f_name:
-                    follow_edges.append((center_user, f_name))
+                self._upsert_user_cursor(cursor, center_user, center_id, center_streak, center_raw)
+                crawled_center_names.append((center_user,))
+                self._crawled_users_set.add(center_user.lower())
+                if center_id:
+                    self._user_id_map[center_user.lower()] = str(center_id)
+
+                for f_item in followers_list:
+                    _process_neighbor(f_item)
+                    f_name = f_item["username"]
+                    if f_name != center_user:
+                        follow_edges.append((f_name, center_user))
+
+                for f_item in following_list:
+                    _process_neighbor(f_item)
+                    f_name = f_item["username"]
+                    if center_user != f_name:
+                        follow_edges.append((center_user, f_name))
+
+            if crawled_center_names:
+                cursor.executemany(
+                    "UPDATE users SET is_crawled = 1 WHERE LOWER(username) = LOWER(?)",
+                    crawled_center_names
+                )
 
             if new_user_rows:
                 c0 = self._conn.total_changes
@@ -600,5 +653,6 @@ class DatabaseManager:
             self._known_summary_users.clear()
             self._existing_users_set.clear()
             self._crawled_users_set.clear()
+            self._user_id_map.clear()
             self._total_users_count = 0
             self._total_edges_count = 0
