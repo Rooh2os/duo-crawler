@@ -146,6 +146,14 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
             self._log_http_event(200, start_ts)
             return
 
+        if path == "/api/settings/export":
+            payload_bytes = json.dumps(self.backend.settings, indent=4, ensure_ascii=False).encode("utf-8")
+            node_slug = (self.backend.settings.get("cluster_node_name") or "node").strip().replace(" ", "_")
+            filename = f"duolingo_crawler_settings_{node_slug}.json"
+            self._send_download(payload_bytes, filename, "application/json; charset=utf-8")
+            self._log_http_event(200, start_ts, note=f"Exported settings JSON ({len(payload_bytes):,} bytes)")
+            return
+
         if path == "/api/gephi/stream":
             if not self.backend.plugins.is_enabled("gephi"):
                 self._plugin_disabled_response("Gephi Graph Streaming & Sync")
@@ -282,6 +290,44 @@ class CrawlerHTTPRequestHandler(BaseHTTPRequestHandler):
                 "plugins": self.backend.plugins.get_all_plugins_status()
             })
             self._log_http_event(200, start_ts, note="Reset settings to defaults")
+            return
+
+        if path == "/api/settings/import":
+            payload = self._read_json_body()
+            imported_cfg = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+            if not isinstance(imported_cfg, dict) or not imported_cfg:
+                self._send_json({"ok": False, "message": "Invalid settings JSON file."}, status=400)
+                self._log_http_event(400, start_ts, note="Invalid settings JSON import")
+                return
+
+            preserve_node_name = bool(payload.get("preserve_node_name", True))
+            override_role = (payload.get("override_cluster_mode") or "").strip().lower()
+            current_node_name = self.backend.settings.get("cluster_node_name")
+
+            # Filter to valid setting keys
+            valid_keys = set(self.backend.settings_mgr.DEFAULT_SETTINGS.keys())
+            clean_import = {k: v for k, v in imported_cfg.items() if k in valid_keys and k != "schema_version"}
+
+            if preserve_node_name and current_node_name:
+                clean_import["cluster_node_name"] = current_node_name
+            if override_role in ("primary", "worker"):
+                clean_import["cluster_mode"] = override_role
+
+            self.backend.update_settings(clean_import)
+            role_now = self.backend.settings.get("cluster_mode", "primary").upper()
+            self.backend.log(
+                f"[📥 Settings] Imported settings JSON ({len(clean_import)} keys applied | Role: {role_now})."
+            )
+            self._send_json({
+                "ok": True,
+                "message": f"Imported {len(clean_import)} settings (Active Role: {role_now})!",
+                "settings": self.backend.settings,
+                "plugins": self.backend.plugins.get_all_plugins_status()
+            })
+            self._log_http_event(
+                200, start_ts,
+                note=f"Imported settings JSON ({len(clean_import)} keys, role={role_now})"
+            )
             return
 
         if path == "/api/crawl/start":

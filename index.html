@@ -610,7 +610,15 @@
       <div id="settings-card-cluster" class="bg-slate-900 border border-cyan-500/30 rounded-2xl p-6 shadow-lg space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-base font-extrabold text-cyan-400 uppercase tracking-wider">2. Tailscale Multi-Computer Distributed Crawling</h2>
-          <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">Plugin: cluster.py</span>
+          <div class="flex items-center gap-2">
+            <button onclick="exportSettingsJson()" class="px-3 py-1 rounded-lg text-xs font-bold bg-sky-600/25 hover:bg-sky-600/40 text-sky-300 border border-sky-500/40">
+              📤 Export Settings .JSON
+            </button>
+            <button onclick="triggerImportSettings()" class="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500/25 hover:bg-amber-500/40 text-amber-300 border border-amber-500/40">
+              📥 Import Settings .JSON
+            </button>
+            <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">Plugin: cluster.py</span>
+          </div>
         </div>
         <p class="text-xs text-slate-300 leading-relaxed">
           To crawl on <strong>2+ computers at the same time</strong> over Tailscale: leave Computer 1 set to <strong>👑 Primary Coordinator Server</strong>, and set Computer 2 to <strong>🔗 Tailscale Worker Node</strong> pointed at Computer 1's Tailscale URL. Computer 2 will link in standby mode and <strong>automatically start or stop whenever you start or stop a crawl on Computer 1</strong>!
@@ -725,19 +733,60 @@
 
       <!-- 4. Database & Save Actions -->
       <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-lg space-y-4">
-        <h2 class="text-base font-extrabold text-purple-400 uppercase tracking-wider">4. Database & Persistent Storage</h2>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-extrabold text-purple-400 uppercase tracking-wider">4. Database, Persistent Storage &amp; Settings Portability</h2>
+          <span class="text-xs text-slate-400">Easily migrate settings to switch which computer is Master</span>
+        </div>
+
         <div class="flex flex-wrap items-end gap-3">
-          <div class="flex-1">
+          <div class="flex-1 min-w-[220px]">
             <label class="block text-xs font-medium text-slate-400 mb-1">SQLite Database Filename (Stored on Home Server in ./data)</label>
             <input id="db_filename" type="text"
               class="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm" />
           </div>
           <button onclick="saveSettings(true)" class="px-4 py-2.5 rounded-xl text-xs font-bold duo-green text-white">
-            💾 Apply & Save Settings
+            💾 Apply &amp; Save Settings
           </button>
           <button onclick="resetSettings()" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">
             ↺ Reset Defaults
           </button>
+        </div>
+
+        <!-- Import / Export Settings & Master/Worker Role Switcher Box -->
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-bold text-sky-300 uppercase">🔄 Export / Import Settings JSON (Switch Master &amp; Worker Computers)</div>
+              <p class="text-xs text-slate-400 mt-0.5">
+                Export all your settings (including JWT token, Discord Bot/Webhook credentials, and Gephi config) to a <code>.json</code> file and import them onto another computer in 1 click.
+              </p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-4 text-xs text-slate-300">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input id="import-preserve-node-name" type="checkbox" checked class="accent-sky-400 w-3.5 h-3.5" />
+              <span>Keep this computer's <strong>Cluster Node Name</strong> when importing</span>
+            </label>
+            <div class="flex items-center gap-2">
+              <span class="text-slate-400">Role after import:</span>
+              <select id="import-role-override" class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-cyan-300">
+                <option value="">Use role from file</option>
+                <option value="primary">👑 Force Primary Server (Make this computer Master)</option>
+                <option value="worker">🔗 Force Tailscale Worker Node</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2.5 pt-1">
+            <button onclick="exportSettingsJson()" class="px-4 py-2 rounded-xl text-xs font-bold bg-sky-600/25 hover:bg-sky-600/40 text-sky-300 border border-sky-500/40">
+              📤 Export Settings (.JSON)
+            </button>
+            <button onclick="triggerImportSettings()" class="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500/25 hover:bg-amber-500/40 text-amber-300 border border-amber-500/40">
+              📥 Import Settings (.JSON)
+            </button>
+            <input id="settings-import-file-input" type="file" accept=".json,application/json" class="hidden" onchange="handleImportSettingsFile(this)" />
+          </div>
         </div>
       </div>
 
@@ -1349,6 +1398,50 @@
         const data = await res.json();
         applySettingsToForm(data.settings);
         showToast("Reset all settings to defaults.", "info");
+      }
+    }
+
+    async function exportSettingsJson() {
+      await saveSettings(false);
+      window.location.href = "/api/settings/export";
+      showToast("Downloading settings JSON file...", "info");
+    }
+
+    function triggerImportSettings() {
+      const fileInput = document.getElementById("settings-import-file-input");
+      if (fileInput) {
+        fileInput.value = "";
+        fileInput.click();
+      }
+    }
+
+    async function handleImportSettingsFile(inputEl) {
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      try {
+        const rawText = await file.text();
+        const parsed = JSON.parse(rawText);
+        const preserveNode = document.getElementById("import-preserve-node-name").checked;
+        const roleOverride = document.getElementById("import-role-override").value;
+
+        const res = await fetch("/api/settings/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            settings: parsed,
+            preserve_node_name: preserveNode,
+            override_cluster_mode: roleOverride
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          applySettingsToForm(data.settings);
+          showToast(data.message || "Settings imported successfully!", "success");
+        } else {
+          showToast(data.message || "Could not import settings file.", "error");
+        }
+      } catch (err) {
+        showToast(`Invalid JSON settings file: ${err.message || err}`, "error");
       }
     }
 
