@@ -24,10 +24,14 @@ class GraphExporterPlugin:
         return self.backend.plugins.is_enabled("exports")
 
     def build_annotated_digraph(self):
+        start_u = self.backend.settings.get("start_username", "").strip()
         relationships = self.backend.db.get_all_relationships()
-        users_meta = self.backend.db.get_all_users_metadata()
+        users_meta = self.backend.db.get_all_users_metadata(
+            start_username=start_u, relationships=relationships
+        )
         G = nx.DiGraph()
         for uname, meta in users_meta.items():
+            d_val = int(meta.get("depth", -1))
             G.add_node(
                 uname,
                 label=uname,
@@ -35,13 +39,21 @@ class GraphExporterPlugin:
                 display_name=meta["display_name"],
                 streak=int(meta["streak"]),
                 total_xp=int(meta["total_xp"]),
-                learning_language=meta["learning_language"]
+                learning_language=meta["learning_language"],
+                depth=d_val,
+                depth_layer=meta.get("depth_layer", f"Depth {d_val}" if d_val >= 0 else "Unknown")
             )
         for follower, following in relationships:
             if follower not in G:
-                G.add_node(follower, label=follower, streak=0, total_xp=0, learning_language="unknown")
+                G.add_node(
+                    follower, label=follower, streak=0, total_xp=0,
+                    learning_language="unknown", depth=-1, depth_layer="Unknown"
+                )
             if following not in G:
-                G.add_node(following, label=following, streak=0, total_xp=0, learning_language="unknown")
+                G.add_node(
+                    following, label=following, streak=0, total_xp=0,
+                    learning_language="unknown", depth=-1, depth_layer="Unknown"
+                )
             G.add_edge(follower, following)
         return G
 
@@ -56,15 +68,18 @@ class GraphExporterPlugin:
         return lines.encode("utf-8")
 
     def export_csv_bytes(self):
+        start_u = self.backend.settings.get("start_username", "").strip()
         relationships = self.backend.db.get_all_relationships()
-        users_meta = self.backend.db.get_all_users_metadata()
-        rows = ["Source,Target,Type,Source_Streak,Source_XP,Target_Streak,Target_XP"]
+        users_meta = self.backend.db.get_all_users_metadata(
+            start_username=start_u, relationships=relationships
+        )
+        rows = ["Source,Target,Type,Source_Depth,Source_Streak,Source_XP,Target_Depth,Target_Streak,Target_XP"]
         for src, dst in relationships:
             s_meta = users_meta.get(src, {})
             t_meta = users_meta.get(dst, {})
             rows.append(
-                f'"{src}","{dst}","Directed",{s_meta.get("streak", 0)},{s_meta.get("total_xp", 0)},'
-                f'{t_meta.get("streak", 0)},{t_meta.get("total_xp", 0)}'
+                f'"{src}","{dst}","Directed",{s_meta.get("depth", -1)},{s_meta.get("streak", 0)},{s_meta.get("total_xp", 0)},'
+                f'{t_meta.get("depth", -1)},{t_meta.get("streak", 0)},{t_meta.get("total_xp", 0)}'
             )
         return ("\n".join(rows) + "\n").encode("utf-8")
 
@@ -78,7 +93,8 @@ class GraphExporterPlugin:
                 "id": n,
                 "label": n,
                 "title": (
-                    f"@{n} | Streak: {attrs.get('streak', 0)} | "
+                    f"@{n} | Depth: {attrs.get('depth', -1)} | "
+                    f"Streak: {attrs.get('streak', 0)} | "
                     f"XP: {attrs.get('total_xp', 0):,} | "
                     f"Lang: {attrs.get('learning_language', '?')}"
                 ),

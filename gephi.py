@@ -29,6 +29,7 @@ class GephiStreamer:
         self.inspected_nodes = set()
         self.known_edges = set()
         self.canonical_names = {}
+        self.node_depths = {}
 
     def configure(self, host="192.168.1.100", port=8080, workspace="workspace1", enabled=False):
         """Updates connection parameters on the fly."""
@@ -40,6 +41,7 @@ class GephiStreamer:
             self.inspected_nodes.clear()
             self.known_edges.clear()
             self.canonical_names.clear()
+            self.node_depths.clear()
         self.host = new_host
         self.port = new_port
         self.workspace = new_ws
@@ -103,20 +105,32 @@ class GephiStreamer:
         self.inspected_nodes.clear()
         self.known_edges.clear()
         self.canonical_names.clear()
+        self.node_depths.clear()
         return self._post_events([{"dn": {"filter": "ALL"}}])
 
     def build_node_event(self, username, display_name="", user_id="", streak=0,
-                         total_xp=0, learning_language="unknown", role="discovered"):
+                         total_xp=0, learning_language="unknown", role="discovered", depth=None):
         """
         Builds an 'an' (Add Node) or 'cn' (Change Node) event with Duolingo attributes
+        (including `depth` and `depth_layer` for layer visualization in Gephi)
         and RGB colors (0.0 - 1.0) recognized by Gephi.
-        Never overwrites an already-inspected node's streak or learning_language with 0/'unknown'.
+        Never overwrites an already-inspected node's streak, learning_language, or shallower depth.
         """
         node_id = self._canonical_id(username)
         low = node_id.lower()
 
         if role in ("start", "inspected"):
             self.inspected_nodes.add(low)
+
+        if role == "start" and depth is None:
+            depth = 0
+
+        if depth is not None and int(depth) >= 0:
+            prev_d = self.node_depths.get(low)
+            best_depth = min(prev_d, int(depth)) if prev_d is not None else int(depth)
+            self.node_depths[low] = best_depth
+        else:
+            best_depth = self.node_depths.get(low, -1)
 
         if role == "start":
             r, g, b, size = 0.35, 0.80, 0.01, 22.0   # Duolingo Green (#58CC02)
@@ -132,6 +146,8 @@ class GephiStreamer:
             "streak": int(streak or 0),
             "total_xp": int(total_xp or 0),
             "learning_language": str(learning_language or "unknown"),
+            "depth": int(best_depth),
+            "depth_layer": f"Depth {best_depth}" if best_depth >= 0 else "Unknown",
             "profile_inspected": (low in self.inspected_nodes),
             "r": r,
             "g": g,
@@ -156,6 +172,9 @@ class GephiStreamer:
                     attrs.pop("learning_language", None)
                 if not total_xp:
                     attrs.pop("total_xp", None)
+                if best_depth < 0:
+                    attrs.pop("depth", None)
+                    attrs.pop("depth_layer", None)
             return {"cn": {node_id: attrs}}
 
     def build_edge_events(self, follower, following):
@@ -209,13 +228,16 @@ class GephiStreamer:
         Builds the complete list of Gephi Graph Streaming JSON events ('an' and 'ae')
         for every user and follow connection currently stored in SQLite.
         """
-        users_meta = db_manager.get_all_users_metadata()
         relationships = db_manager.get_all_relationships()
+        users_meta = db_manager.get_all_users_metadata(
+            start_username=start_username, relationships=relationships
+        )
 
         self.known_nodes.clear()
         self.inspected_nodes.clear()
         self.known_edges.clear()
         self.canonical_names.clear()
+        self.node_depths.clear()
 
         start_low = (start_username or "").strip().lower()
         events = []
@@ -235,7 +257,8 @@ class GephiStreamer:
                 streak=meta.get("streak", 0),
                 total_xp=meta.get("total_xp", 0),
                 learning_language=meta.get("learning_language", "unknown"),
-                role=role
+                role=role,
+                depth=meta.get("depth", -1)
             )
             if ev:
                 events.append(ev)

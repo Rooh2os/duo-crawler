@@ -10,6 +10,7 @@ import json
 import sqlite3
 import threading
 from datetime import datetime
+from collections import deque
 
 
 def extract_best_streak(user_data, fallback=0):
@@ -65,6 +66,8 @@ class DatabaseManager:
         self._crawled_users_set = set()
         # In-memory map of lowercase username -> user_id string so the crawler can skip the V1 lookup RTT
         self._user_id_map = {}
+        # In-memory map of lowercase username -> minimum discovered hop depth (int)
+        self._user_depth_map = {}
         # Incremental O(1) counters so get_counts() never runs a full B-tree scan during crawling
         self._total_users_count = 0
         self._total_edges_count = 0
@@ -97,7 +100,8 @@ class DatabaseManager:
                     user_id TEXT,
                     streak INTEGER DEFAULT 0,
                     raw_json TEXT,
-                    is_crawled INTEGER DEFAULT 0
+                    is_crawled INTEGER DEFAULT 0,
+                    depth INTEGER
                 )
             """)
             cursor.execute("PRAGMA table_info(users)")
@@ -106,6 +110,8 @@ class DatabaseManager:
                 cursor.execute("ALTER TABLE users ADD COLUMN raw_json TEXT")
             if "is_crawled" not in columns:
                 cursor.execute("ALTER TABLE users ADD COLUMN is_crawled INTEGER DEFAULT 0")
+            if "depth" not in columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN depth INTEGER")
 
             # Functional index for fast case-insensitive username lookups
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_users_lower_username ON users(LOWER(username))")
@@ -156,26 +162,30 @@ class DatabaseManager:
                             INSTR(raw_json, '"courses"') > 0 OR INSTR(raw_json, '"creationDate"') > 0
                         ) THEN 1
                         ELSE 0
-                    END
+                    END,
+                    depth
                 FROM users
             """)
             self._known_summary_users.clear()
             self._existing_users_set.clear()
             self._crawled_users_set.clear()
             self._user_id_map.clear()
+            self._user_depth_map.clear()
             row_count = 0
             # Stream row-by-row with fetchmany() instead of fetchall() to keep RAM usage flat
             while True:
                 rows = cursor.fetchmany(25000)
                 if not rows:
                     break
-                for low_u, uid, has_summary, is_cr in rows:
+                for low_u, uid, has_summary, is_cr, d_val in rows:
                     row_count += 1
                     if not low_u:
                         continue
                     self._existing_users_set.add(low_u)
                     if uid:
                         self._user_id_map[low_u] = str(uid)
+                    if d_val is not None:
+                        self._user_depth_map[low_u] = int(d_val)
                     if has_summary:
                         self._known_summary_users.add(low_u)
                     if is_cr:
@@ -274,11 +284,12 @@ class DatabaseManager:
                 compact[k] = raw_data[k]
         return compact or raw_data
 
-    def _upsert_user_cursor(self, cursor, username, user_id="", streak=0, raw_data=None):
+    def _upsert_user_cursor(self, cursor, username, user_id="", streak=0, raw_data=None, depth=None):
         """
         Internal helper to insert or update a user using an existing cursor/transaction.
         Skips redundant SQLite SELECTs when a user is already in _known_summary_users
         and the incoming payload is just a friend-list summary card.
+        Always preserves the minimum (shallowest) non-negative hop depth.
         """
         low = username.lower()
         is_incoming_full = bool(
@@ -287,20 +298,39 @@ class DatabaseManager:
 
         # O(1) RAM short-circuit: If we already stored this user and this is just a friend summary card, skip SQLite I/O
         if not is_incoming_full and low in self._known_summary_users:
+            if depth is not None and depth >= 0:
+                known_d = self._user_depth_map.get(low)
+                if known_d is None or int(depth) < known_d:
+                    cursor.execute(
+                        "UPDATE users SET depth = ? WHERE LOWER(username) = LOWER(?) AND (depth IS NULL OR depth > ?)",
+                        (int(depth), username, int(depth))
+                    )
+                    self._user_depth_map[low] = int(depth)
             return
 
         cursor.execute(
-            "SELECT username, user_id, streak, raw_json FROM users WHERE LOWER(username) = LOWER(?)",
+            "SELECT username, user_id, streak, raw_json, depth FROM users WHERE LOWER(username) = LOWER(?)",
             (username,)
         )
         existing = cursor.fetchone()
         incoming_streak = extract_best_streak(raw_data, fallback=streak)
 
         if existing:
-            stored_uname, old_id, old_streak, old_json = existing
+            stored_uname, old_id, old_streak, old_json, old_depth = existing
+
+            if old_depth is not None and depth is not None and depth >= 0:
+                final_depth = min(int(old_depth), int(depth))
+            elif depth is not None and depth >= 0:
+                final_depth = int(depth)
+            else:
+                final_depth = int(old_depth) if old_depth is not None else None
 
             if not is_incoming_full and old_json and old_id:
                 self._known_summary_users.add(low)
+                if final_depth is not None and final_depth != old_depth:
+                    cursor.execute("UPDATE users SET depth = ? WHERE username = ?", (final_depth, stored_uname))
+                if final_depth is not None:
+                    self._user_depth_map[low] = final_depth
                 return
 
             old_dict = {}
@@ -333,12 +363,14 @@ class DatabaseManager:
 
             cursor.execute("""
                 UPDATE users
-                SET username = ?, user_id = ?, streak = ?, raw_json = ?
+                SET username = ?, user_id = ?, streak = ?, raw_json = ?, depth = ?
                 WHERE username = ?
-            """, (username, final_id, final_streak, final_json, stored_uname))
+            """, (username, final_id, final_streak, final_json, final_depth, stored_uname))
             self._existing_users_set.add(low)
             if final_id:
                 self._user_id_map[low] = final_id
+            if final_depth is not None:
+                self._user_depth_map[low] = final_depth
             if final_id and final_json:
                 self._known_summary_users.add(low)
             if is_incoming_full:
@@ -347,35 +379,39 @@ class DatabaseManager:
             stored_raw = raw_data if is_incoming_full else self._compact_summary_raw(raw_data)
             raw_json_str = json.dumps(stored_raw) if stored_raw else None
             final_id = str(user_id or "")
+            final_depth = int(depth) if (depth is not None and depth >= 0) else None
             c0 = self._conn.total_changes
             cursor.execute("""
-                INSERT OR IGNORE INTO users (username, user_id, streak, raw_json)
-                VALUES (?, ?, ?, ?)
-            """, (username, final_id, int(incoming_streak), raw_json_str))
+                INSERT OR IGNORE INTO users (username, user_id, streak, raw_json, depth)
+                VALUES (?, ?, ?, ?, ?)
+            """, (username, final_id, int(incoming_streak), raw_json_str, final_depth))
             self._total_users_count += (self._conn.total_changes - c0)
             self._existing_users_set.add(low)
             if final_id:
                 self._user_id_map[low] = final_id
+            if final_depth is not None:
+                self._user_depth_map[low] = final_depth
             if final_id and raw_json_str:
                 self._known_summary_users.add(low)
             if is_incoming_full:
                 self._crawled_users_set.add(low)
 
-    def add_user(self, username, user_id="", streak=0, raw_data=None):
+    def add_user(self, username, user_id="", streak=0, raw_data=None, depth=None):
         """Inserts or updates a user in the database."""
         with self._lock:
             cursor = self._conn.cursor()
-            self._upsert_user_cursor(cursor, username, user_id, streak, raw_data)
+            self._upsert_user_cursor(cursor, username, user_id, streak, raw_data, depth=depth)
             self._conn.commit()
 
     def save_crawl_step_batch(self, center_user, center_id, center_streak, center_raw,
-                              followers_list, following_list):
+                              followers_list, following_list, center_depth=None):
         """Commits a single crawled profile and all of its followers/following in ONE transaction."""
         self.save_multi_crawl_steps_batch([{
             "center_user": center_user,
             "center_id": center_id,
             "center_streak": center_streak,
             "center_raw": center_raw,
+            "center_depth": center_depth,
             "followers_list": followers_list,
             "following_list": following_list
         }])
@@ -397,48 +433,60 @@ class DatabaseManager:
             seen_new_in_batch = set()
             crawled_center_names = []
 
-            def _process_neighbor(f_item):
+            def _process_neighbor(f_item, neighbor_depth=None):
                 f_name = f_item["username"]
                 f_low = f_name.lower()
                 f_uid = str(f_item.get("user_id", "") or "")
                 if f_uid and f_low not in self._user_id_map:
                     self._user_id_map[f_low] = f_uid
                 if f_low in self._known_summary_users or f_low in seen_new_in_batch:
+                    if neighbor_depth is not None and neighbor_depth >= 0:
+                        known_d = self._user_depth_map.get(f_low)
+                        if known_d is None or neighbor_depth < known_d:
+                            self._user_depth_map[f_low] = neighbor_depth
                     return
                 f_raw = self._compact_summary_raw(f_item.get("raw_data")) or {}
                 f_streak = int(extract_best_streak(f_raw, 0))
                 if f_low not in self._existing_users_set:
                     raw_str = json.dumps(f_raw) if f_raw else None
-                    new_user_rows.append((f_name, f_uid, f_streak, raw_str))
+                    new_user_rows.append((f_name, f_uid, f_streak, raw_str, neighbor_depth))
                     seen_new_in_batch.add(f_low)
                     self._existing_users_set.add(f_low)
+                    if neighbor_depth is not None and neighbor_depth >= 0:
+                        self._user_depth_map[f_low] = neighbor_depth
                     if f_uid and raw_str:
                         self._known_summary_users.add(f_low)
                 else:
-                    self._upsert_user_cursor(cursor, f_name, user_id=f_uid, streak=f_streak, raw_data=f_raw)
+                    self._upsert_user_cursor(
+                        cursor, f_name, user_id=f_uid, streak=f_streak, raw_data=f_raw, depth=neighbor_depth
+                    )
 
             for step in steps_list:
                 center_user = step["center_user"]
                 center_id = step.get("center_id", "")
                 center_streak = step.get("center_streak", 0)
                 center_raw = step.get("center_raw")
+                center_depth = step.get("center_depth")
+                neighbor_depth = (int(center_depth) + 1) if (center_depth is not None and int(center_depth) >= 0) else None
                 followers_list = step.get("followers_list") or []
                 following_list = step.get("following_list") or []
 
-                self._upsert_user_cursor(cursor, center_user, center_id, center_streak, center_raw)
+                self._upsert_user_cursor(
+                    cursor, center_user, center_id, center_streak, center_raw, depth=center_depth
+                )
                 crawled_center_names.append((center_user,))
                 self._crawled_users_set.add(center_user.lower())
                 if center_id:
                     self._user_id_map[center_user.lower()] = str(center_id)
 
                 for f_item in followers_list:
-                    _process_neighbor(f_item)
+                    _process_neighbor(f_item, neighbor_depth=neighbor_depth)
                     f_name = f_item["username"]
                     if f_name != center_user:
                         follow_edges.append((f_name, center_user))
 
                 for f_item in following_list:
-                    _process_neighbor(f_item)
+                    _process_neighbor(f_item, neighbor_depth=neighbor_depth)
                     f_name = f_item["username"]
                     if center_user != f_name:
                         follow_edges.append((center_user, f_name))
@@ -452,7 +500,7 @@ class DatabaseManager:
             if new_user_rows:
                 c0 = self._conn.total_changes
                 cursor.executemany(
-                    "INSERT OR IGNORE INTO users (username, user_id, streak, raw_json) VALUES (?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO users (username, user_id, streak, raw_json, depth) VALUES (?, ?, ?, ?, ?)",
                     new_user_rows
                 )
                 self._total_users_count += (self._conn.total_changes - c0)
@@ -614,13 +662,19 @@ class DatabaseManager:
             cursor.execute("SELECT follower, following FROM follows")
             return cursor.fetchall()
 
-    def get_all_users_metadata(self):
-        """Returns a dictionary of all users and their attributes for external graph exports."""
+    def get_all_users_metadata(self, start_username="", relationships=None):
+        """
+        Returns a dictionary of all users and their attributes (including `depth` and `depth_layer`)
+        for Gephi streaming and external graph exports (.GEXF, .GraphML, .CSV, .HTML).
+        If existing rows in SQLite were crawled before `depth` tracking was added (depth IS NULL),
+        automatically computes shortest-path hop depth from `start_username` via a fast in-memory BFS.
+        """
         users_meta = {}
+        missing_depth_count = 0
         with self._lock:
             cursor = self._conn.cursor()
-            cursor.execute("SELECT username, user_id, streak, raw_json FROM users")
-            for uname, uid, streak, raw_json in cursor.fetchall():
+            cursor.execute("SELECT username, user_id, streak, raw_json, depth FROM users")
+            for uname, uid, streak, raw_json, d_val in cursor.fetchall():
                 raw = {}
                 if raw_json:
                     try:
@@ -628,14 +682,58 @@ class DatabaseManager:
                     except Exception:
                         raw = {}
                 is_full = ("courses" in raw or "creationDate" in raw)
+                if d_val is None:
+                    missing_depth_count += 1
                 users_meta[uname] = {
                     "user_id": str(uid or raw.get("id") or ""),
                     "display_name": str(raw.get("name") or raw.get("displayName") or uname),
                     "streak": extract_best_streak(raw, fallback=streak),
                     "total_xp": int(raw.get("totalXp") or 0),
                     "learning_language": str(raw.get("learningLanguage") or "unknown"),
-                    "profile_inspected": is_full
+                    "profile_inspected": is_full,
+                    "depth": int(d_val) if d_val is not None else None
                 }
+
+        # Fast in-memory BFS fallback so pre-existing databases immediately get accurate depth layers
+        start_low = (start_username or "").strip().lower()
+        if missing_depth_count > 0:
+            rels = relationships if relationships is not None else self.get_all_relationships()
+            adj = {}
+            for src, dst in rels:
+                s_low = src.lower()
+                d_low = dst.lower()
+                adj.setdefault(s_low, []).append(d_low)
+                adj.setdefault(d_low, []).append(s_low)
+
+            bfs_depths = {}
+            q = deque()
+            if start_low:
+                bfs_depths[start_low] = 0
+                q.append(start_low)
+            for uname, meta in users_meta.items():
+                if meta["depth"] is not None and meta["depth"] >= 0:
+                    u_low = uname.lower()
+                    if u_low not in bfs_depths or meta["depth"] < bfs_depths[u_low]:
+                        bfs_depths[u_low] = meta["depth"]
+                        q.append(u_low)
+
+            while q:
+                curr = q.popleft()
+                curr_d = bfs_depths[curr]
+                for nxt in adj.get(curr, ()):
+                    if nxt not in bfs_depths:
+                        bfs_depths[nxt] = curr_d + 1
+                        q.append(nxt)
+
+            for uname, meta in users_meta.items():
+                if meta["depth"] is None:
+                    meta["depth"] = bfs_depths.get(uname.lower(), -1)
+
+        for uname, meta in users_meta.items():
+            d_int = int(meta["depth"]) if (meta["depth"] is not None and meta["depth"] >= 0) else -1
+            meta["depth"] = d_int
+            meta["depth_layer"] = f"Depth {d_int}" if d_int >= 0 else "Unknown"
+
         return users_meta
 
     def get_user_count(self):
@@ -654,5 +752,6 @@ class DatabaseManager:
             self._existing_users_set.clear()
             self._crawled_users_set.clear()
             self._user_id_map.clear()
+            self._user_depth_map.clear()
             self._total_users_count = 0
             self._total_edges_count = 0

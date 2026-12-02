@@ -474,6 +474,7 @@ class ClusterManager:
                     "center_id": user_id,
                     "center_streak": streak,
                     "center_raw": raw_profile,
+                    "center_depth": current_depth,
                     "followers_list": followers_list,
                     "following_list": following_list
                 })

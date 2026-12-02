@@ -590,7 +590,8 @@ class CrawlerWebBackend:
                                         streak=cached.get("streak", 0),
                                         total_xp=raw_profile.get("totalXp", 0),
                                         learning_language=raw_profile.get("learningLanguage", "unknown"),
-                                        role=node_role
+                                        role=node_role,
+                                        depth=current_depth
                                     )
                                     if ev:
                                         gephi_batch.append(ev)
@@ -667,6 +668,7 @@ class CrawlerWebBackend:
                                 "center_id": user_id,
                                 "center_streak": streak,
                                 "center_raw": raw_profile,
+                                "center_depth": c_depth,
                                 "followers_list": followers_list,
                                 "following_list": following_list
                             })
@@ -681,7 +683,8 @@ class CrawlerWebBackend:
                                     streak=streak,
                                     total_xp=raw_profile.get("totalXp", 0),
                                     learning_language=raw_profile.get("learningLanguage", "unknown"),
-                                    role=node_role
+                                    role=node_role,
+                                    depth=c_depth
                                 )
                                 if ev:
                                     gephi_batch.append(ev)
@@ -695,7 +698,8 @@ class CrawlerWebBackend:
                                         streak=extract_best_streak(f_raw, 0),
                                         total_xp=f_raw.get("totalXp", 0),
                                         learning_language=f_raw.get("learningLanguage", "unknown"),
-                                        role="discovered"
+                                        role="discovered",
+                                        depth=c_depth + 1
                                     )
                                     if ev:
                                         gephi_batch.append(ev)
@@ -710,7 +714,8 @@ class CrawlerWebBackend:
                                         streak=extract_best_streak(f_raw, 0),
                                         total_xp=f_raw.get("totalXp", 0),
                                         learning_language=f_raw.get("learningLanguage", "unknown"),
-                                        role="discovered"
+                                        role="discovered",
+                                        depth=c_depth + 1
                                     )
                                     if ev:
                                         gephi_batch.append(ev)
