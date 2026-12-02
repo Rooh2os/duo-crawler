@@ -37,7 +37,7 @@ from cluster import ClusterManager
 from profile_viewer import ProfileViewerPlugin
 from exporters import GraphExporterPlugin
 from backfill import StreakBackfillManager
-from web_server import start_web_server
+from web_server import docker_web_log, start_web_server
 
 
 class CrawlerWebBackend:
@@ -181,6 +181,29 @@ class CrawlerWebBackend:
             return clean_name
         return os.path.join(self.data_dir, clean_name)
 
+    @staticmethod
+    def _should_echo_to_docker_stdout(raw_message):
+        """
+        Determines whether a backend event should also be echoed to `docker logs`.
+        Echoes server lifecycle events, database warmup, plugin toggles, errors, and
+        major crawl state changes while filtering out noisy per-profile inspection lines.
+        """
+        msg = (raw_message or "").strip()
+        if not msg or msg.startswith("===="):
+            return False
+
+        # Filter out high-frequency per-profile crawl lines from `docker logs`
+        if "Inspecting '" in msg or msg.startswith("-> Found ") or msg.startswith("  -> Found "):
+            return False
+        if "[⏭️ Cached]" in msg:
+            return False
+        if "] [🌐 " in msg and "Crawled '" in msg:
+            return False
+        if msg.startswith("[🌐 Worker #"):
+            return False
+
+        return True
+
     def log(self, message):
         ts = datetime.now().strftime("%H:%M:%S")
         line = f"[{ts}] {message}"
@@ -190,6 +213,8 @@ class CrawlerWebBackend:
                 trim = len(self._logs) - 3000
                 self._logs = self._logs[trim:]
                 self._log_base_idx += trim
+        if self._should_echo_to_docker_stdout(message):
+            docker_web_log(message, level="SERVER")
         if self.plugins.is_enabled("discord"):
             self.discord.enqueue_log(line, raw_message=message)
 
